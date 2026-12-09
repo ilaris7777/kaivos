@@ -1,0 +1,11 @@
+.stick-layer { position: absolute; inset: 0; pointer-events: none; z-index: 8; }
+.stick-ring { position: absolute; left: 0; top: 0; width: 112px; height: 112px; border-radius: 50%; border: 3px solid rgba(255,255,255,.55); background: rgba(36,26,34,.18); opacity: .0; transition: opacity .2s; }
+.stick-ring.on { opacity: 1; }
+.stick-knob { position: absolute; left: 28px; top: 28px; width: 56px; height: 56px; border-radius: 50%; background: rgba(255,79,163,.7); border: 3px solid rgba(255,255,255,.85); }
+/* idle hint: faded rings in default spots, only on touch devices */
+@media (pointer: coarse) {
+  .stick-ring:not(.on) { opacity: .22; }
+  .stick-layer .stick-ring:nth-child(1):not(.on) { left: calc(var(--sal) + 24px); top: auto; bottom: calc(var(--sab) + 90px); }
+  .stick-layer .stick-ring:nth-child(2):not(.on) { left: auto; right: calc(var(--sar) + 24px); top: auto; bottom: calc(var(--sab) + 90px); }
+}
+@media (pointer: fine) { .stick-ring:not(.on) { display: none; } }

@@ -1,0 +1,556 @@
+// Boot, fixed-step loop, scenes (mine / map) and overlays (shop, inventory, craft, pause).
+import { t } from './shared/i18n.js';
+import { bus } from './shared/bus.js';
+import { tuning } from './shared/dev/tuning.js';
+import { newGame, defaultZoom } from './shared/state.js';
+import { saveGame, preloadSaver } from './shared/save.js';
+import { readDeviceSettings, writeDeviceSettings, pickDevice, defaultName } from './shared/slots.js';
+import { localStorageChars } from './shared/storage.js';
+import { openStartMenu } from './menu/startMenu.js';
+import { prefersReducedMotion } from './shared/device.js';
+import { createInput } from './shared/input/actions.js';
+import { nextSlot } from './shared/input/wheel.js';
+import { energyTick, flushPickups } from './mine/model/dig.js';
+import { GEN_VERSION, MIN_GEN_VERSION, heightFor, SURFACE_ROW } from './mine/model/gen.js';
+import { sanitizeBiome } from './mine/data/biomes.js';
+import { nearTreasure, openChamber } from './mine/model/treasure.js';
+import { refundCharges } from './mine/model/blast.js';
+import { createMine, warmGenerator, canDeepen, deepen, applyDelta, getDelta, updateMine, nearShop, nearChest, nearBeacon, nearMuseum, teleportToShop, teleportToBeacon } from './mine/model/mine.js';
+import { restoreElevator, nearElevator, callElevator, elevatorDistance, isRiding } from './mine/model/elevator.js';
+import { canEnter, levelInfo, beginVisit, endVisit, resumableVisit, resumeVisit, visitRecord, saveView, saveTarget, nearExit, nearVault, openVault } from './mine/model/level.js';
+import { createRenderer, viewPx } from './mine/art/render.js';
+import { uiGet, uiSet } from './shared/uiMemory.js';
+import { mineDepth } from './map/model/claims.js';
+import { pinNewMine, giveBackMap, snapshotNewMine, restoreNewMine } from './map/model/newMine.js';
+import { depthFor } from './mine/data/depth.js';
+import { openMap } from './map/ui/mapView.js';
+import { openShop } from './shop/ui/shopView.js';
+import { openMuseum } from './shop/ui/museumView.js';
+import { tickMarket } from './shop/model/market.js';
+import { tickOrders } from './shop/model/orders.js';
+import { tickContracts } from './shop/model/contracts.js';
+import { tickWanderer } from './map/model/wanderer.js';
+import { storeAll, storeMinerals, hasElevChest, newMineRefund, buySteps } from './shop/model/economy.js';
+import { createHud } from './mine/ui/hud.js';
+import { createHover } from './mine/ui/hover.js';
+import { openInventory } from './mine/ui/inventory.js';
+import { openCraft } from './mine/ui/craft.js';
+import { openWhatsNew } from './mine/ui/whatsNew.js';
+import { tierName } from './map/ui/qualityUi.js';
+import { openSettings } from './mine/ui/settings.js';
+import { initAudio } from './shared/audio/wire.js';
+import { createDebug, consumeDevMapCode } from './shared/dev/debug.js';
+import './map/model/mapgen2.js';                       // registers map code 3 (Manner v2) with the map API
+import './map/model/islandgen.js';                     // registers map code 2 (Saaristo v2) with the map API
+import { createTuningPanel, loadTuning } from './shared/dev/panel.js';
+import { announcePerks } from './shop/model/perkToast.js';
+
+const STEP = 1 / 60, MAX_FRAME = 0.1, AUTOSAVE_MS = 60000;
+const $ = (id) => document.getElementById(id);
+const canvas = $('game'), hudRoot = $('hud'), overlayRoot = $('overlay-root'), shopRoot = $('shop-root'), mapRoot = $('map-root'), devRoot = $('dev-root');
+const loading = $('loading');
+
+let state, mine, renderer, input, hud, debug, tuningPanel, audio = null;
+let overlay = null;          // { kind, close() } for inventory / craft / pause / shop
+let mapHandle = null;
+let homeMine = null;        // the home mine while the player is in a level scene (abandoned mine): it stays in memory untouched; `mine` is then the level. The one rule: saving always writes the HOME mine (saveTarget).
+const inLevel = () => !!homeMine;
+let leaving = false, deviceJson = '';   // leaving: the page is being reloaded to the start menu (Päävalikko)
+let speed = 1, acc = 0, lastT = 0, lastDraw = 0, sinceSave = 0, regenerating = false, saving = false, savePending = false, saveFailToasted = false;
+
+const toast = (key, vars) => bus.emit('toast', { key, vars });
+const cellPx = () => viewPx(state.settings);
+
+// ---------- persistence ----------
+async function save() {
+  if (!state || regenerating || leaving) return false;
+  if (saving) { savePending = true; return false; }
+  saving = true;
+  sinceSave = 0;                       // set before awaiting so the autosave check does not refire
+  try { await saveGame(saveView(state), saveTarget(mine, homeMine)); saveFailToasted = false; syncDevice(); return true; }   // in a level: "on the map at that hex" + the home mine's delta, never the level's terrain
+  catch (e) {
+    console.error(e);
+    if (!saveFailToasted) { saveFailToasted = true; toast('ui.toast.saveFail'); }
+    sinceSave = 0;                     // retry after another AUTOSAVE_MS (60 s)
+    return false;
+  } finally { saving = false; if (savePending) { savePending = false; save(); } }
+}
+
+// The device settings live in one global key shared by all slots (written when they changed). The slot's own copy of state.settings stays in the save too (rollback-friendly).
+function syncDevice() {
+  const dev = pickDevice(state.settings), json = JSON.stringify(dev);
+  if (json === deviceJson) return;
+  deviceJson = json;
+  preloadSaver().then((sv) => writeDeviceSettings(sv.storage, dev)).catch((e) => console.error(e));
+}
+// Päävalikko: save first, then reload: the page always boots into the start menu and every runtime state starts clean.
+async function toMainMenu() {
+  if (!state || leaving || regenerating) return false;
+  for (let i = 0; i < 100 && saving; i++) await new Promise((r) => setTimeout(r, 50));
+  const ok = await save();
+  if (!ok) return false;                                    // never leave a game whose save failed (the pause panel shows the warning; save() toasts the first failure)
+  leaving = true; location.reload(); return true;
+}
+
+// ---------- mine lifecycle ----------
+function makeRenderer() {                    // the renderer is recreated per mine (home mine, level)
+  if (renderer && renderer.destroy) renderer.destroy();
+  renderer = createRenderer(canvas, mine);
+  renderer.resize(matchMedia('(pointer: fine)').matches ? (state.settings.resolution || 'auto') : 'auto');
+  renderer.invalidateAll();
+}
+let buildId = 0;
+async function buildMine(seed, delta, keep) {
+  const my = ++buildId;
+  regenerating = true;
+  try {
+    const gv = state.mine.genVersion, usable = gv >= MIN_GEN_VERSION && gv <= GEN_VERSION;   // an existing mine keeps the generator it was made with
+    const legacy6 = usable && gv === 6 && !!state.mine.dev6;   // mines of the dev builds: no pinned deposits / pipe count / chamber, exactly as they were made
+    const m = await createMine({ seed, boosts: state.mine.boosts || {}, unlocked: state.mine.unlocked || [], w: state.mine.width || 160, h: heightFor(depthFor((state.map.drills || []).length, usable ? gv : GEN_VERSION)), genVersion: usable ? gv : GEN_VERSION, biome: usable && gv < 4 ? 'home' : sanitizeBiome(state.mine.biome), features: usable && !legacy6 ? state.mine.features : null, chamber: usable && !legacy6 ? state.mine.chamber : null, dev6: legacy6, zones: usable && gv >= 6 && Array.isArray(state.mine.zones) ? state.mine.zones : undefined, deposits: usable && gv >= 6 && !legacy6 ? state.mine.deposits : undefined });   // the pinned geode / pipe counts of this mine (deepening keeps them)
+    if (my !== buildId) return;                         // a newer build started meanwhile: drop this one
+    if (delta && usable) applyDelta(m, delta);
+    else if (!usable) {                                   // generator no longer reproducible: the saved terrain does not match, start this mine fresh
+      state.mine.genVersion = GEN_VERSION; state.mine.zones = []; state.mine.deposits = {}; state.mine.features = { geodes: 0, pipes: 0 }; state.mine.chamber = null; state.player.beacons.placed = []; state.mine.built = 0; state.mine.elevator = null; state.mine.lodesSeen = [];   // the kit stays owned, the shaft belonged to the discarded terrain
+      if (delta && delta.charges && delta.charges.length) state.storage.items.dynamite = (state.storage.items.dynamite || 0) + delta.charges.length;   // charges of the discarded terrain: sticks back
+    }
+    restoreElevator(m, state);                            // the rails come back with the terrain delta; a shaft whose rails are gone is dropped (the kit stays owned)
+    if (keep) { Object.assign(m.player, keep.player); m.cam = keep.cam; }
+    if (homeMine) homeMine = m;                           // (a rebuilt home mine while a level is open: the level stays the active mine)
+    else { mine = m; makeRenderer(); }
+  } finally { if (my === buildId) regenerating = false; }
+}
+async function regenerate(seed, opts = {}) {
+  if (homeMine) { mine = homeMine; homeMine = null; endVisit(state); }   // a new mine (debug panel) while a level is open: the level is thrown away, the home mine is the one being replaced
+  if (mine) { refundCharges(mine, state); flushPickups(mine); }   // the old mine's live charges give their sticks back; report held-tool pickups still queued for the old mine        // debug / new mine: fresh seed, no saved delta. opts.biome / opts.all: debug picker (all minerals unlocked)
+  const { usedMap } = pinNewMine(state, seed, opts);   // zones, deposits, boosts, features, chamber (model/newMine.js)
+  try { await buildMine(state.mine.seed, null); }
+  catch (e) { if (usedMap) giveBackMap(state); throw e; }   // the mine was never built: the map is given back (and stays switched on)
+}
+
+// ---------- overlays ----------
+let closedAt = -1e9;     // Esc is also handled by the shop/map views themselves; ignore the pause edge right after
+// menus reopen where they were left: remember each overlay panel's scroll (the shop keeps its own tab + scroll)
+function rememberScroll(kind) { const p = overlayRoot.querySelector('.overlay-panel'); if (p) uiSet('scroll.' + kind, p.scrollTop); }
+function restoreScroll(kind) {
+  const p = overlayRoot.querySelector('.overlay-panel'); if (!p) return;
+  const y = uiGet('scroll.' + kind, 0); p.scrollTop = y; requestAnimationFrame(() => { p.scrollTop = y; });
+  p.addEventListener('scroll', () => uiSet('scroll.' + kind, p.scrollTop), { passive: true });   // panels may remove themselves before closeOverlay runs
+}
+function closeOverlay() {
+  closedAt = performance.now();
+  if (overlay) rememberScroll(overlay.kind);
+  const o = overlay; overlay = null;
+  if (o) { try { o.close(); } catch (e) { console.error(e); } }
+  overlayRoot.replaceChildren(); shopRoot.replaceChildren();
+  syncMode();
+}
+function openOverlay(kind, openFn) {
+  if (overlay || state.scene !== 'mine') return;
+  if (mine) flushPickups(mine);
+  const h = openFn((() => { let done = false; return () => { if (done) return; done = true; if (overlay && overlay.kind === kind) { rememberScroll(kind); overlay = null; overlayRoot.replaceChildren(); shopRoot.replaceChildren(); syncMode(); } }; })());
+  overlay = { kind, close: () => h && h.close && h.close() };
+  restoreScroll(kind);
+  syncMode();
+}
+function syncMode() {
+  const ui = !!overlay || state.scene !== 'mine';
+  if (ui && mine) mine.throwHold = null;          // a throw being charged is cancelled by a menu / overlay (no stick spent): releasing the button there must not throw on return
+  input.setMode(ui ? 'ui' : 'play');
+}
+
+function shopActions() {
+  const closeShop = () => { if (overlay && overlay.kind === 'shop') { closeOverlay(); save(); } };
+  return {
+    async newMine() {
+      // the refund (newMineRefund) is applied here, after the snapshot, so a failure can undo it
+      const wasOld = (state.mine.genVersion | 0) < 6;   // the what's-new card is for players coming from an old (pre-v6) mine
+      const snap = snapshotNewMine(state, mine);        // before the refund and the pin: a failed build puts everything back
+      const r = newMineRefund(state) || { money: 0, wood: 0 };
+      closeOverlay();
+      const seed = (Math.random() * 2 ** 32) >>> 0;
+      try { await regenerate(seed); }
+      catch (e) { console.error(e); restoreNewMine(state, snap, mine); toast('ui.toast.newMineFail'); save(); return; }
+      toast('ui.toast.newMine', { money: Math.round(r.money || 0), wood: Math.round(r.wood || 0) });
+      save();
+      if (wasOld && state.mine.genVersion >= 6 && !uiGet('seen.whatsNewV6', false)) { uiSet('seen.whatsNewV6', true); openOverlay('whatsnew', (done) => openWhatsNew(overlayRoot, { onClose: done })); }   // the first new mine in generator v6 explains what changed
+    },
+    save() { save(); },
+    toMap() { closeOverlay(); showMap(); },
+    teleportToBeacon(i) { closeOverlay(); teleportToBeacon(mine, i); toast('ui.toast.beaconGo'); },
+    close: closeShop,
+  };
+}
+function openShopOverlay() {
+  openOverlay('shop', (done) => {
+    const actions = shopActions();
+    const inner = actions.close;
+    actions.close = () => { inner(); done(); };
+    const ctx = { state, mine, root: shopRoot, actions };
+    return openShop.length >= 2 ? openShop(shopRoot, ctx) : openShop(ctx);
+  });
+}
+function openMuseumOverlay() {
+  openOverlay('museum', (done) => {
+    const close = () => { if (overlay && overlay.kind === 'museum') { closeOverlay(); save(); } };
+    return openMuseum(shopRoot, { state, actions: { close: () => { close(); done(); }, save() { save(); } } });
+  });
+}
+const openInv = () => openOverlay('inventory', (done) => openInventory(overlayRoot, { state, onClose: done }));
+const openCraftMenu = () => openOverlay('craft', (done) => openCraft(overlayRoot, { state, onClose: done, level: inLevel() }));
+function openPause() {
+  openOverlay('pause', (done) => openSettings(overlayRoot, {
+    state, input,
+    onClose: () => { done(); save(); },
+    onMainMenu: toMainMenu,
+    onLeave: inLevel() ? () => { if (confirmLeave()) { closeOverlay(); exitLevel(); } } : null,     // a way out of the level from anywhere (the visit is consumed)
+    onChange: (key) => {
+      if (key === 'cellPx' || key === 'zoom') { tuning.cellPx = state.settings.cellPx; renderer.resize(); }
+      if (key === 'resolution') renderer.resize(state.settings.resolution);
+      if (key === 'reducedMotion') document.documentElement.classList.toggle('reduced', state.settings.reducedMotion);
+    },
+    onSave: async () => { const ok = await save(); toast(ok ? 'ui.toast.saved' : 'ui.toast.saveFail'); },
+  }));
+}
+
+// ---------- scenes ----------
+function showMap() {
+  if (mapHandle) return;
+  if (mine) flushPickups(mine);
+  state.scene = 'map';
+  hudRoot.hidden = true; mapRoot.hidden = false;
+  mapHandle = openMap(mapRoot, {
+    state,
+    actions: {
+      goHomeMine: hideMap,
+      enterLevel(q, r) { return enterLevel(q, r); },
+      close: hideMap,
+      buySteps() { return buySteps(state, 1); },
+      save() { save(); },      // mapView shows its own message from { ok, reason }
+    },
+  }) || {};
+  syncMode(); save();
+}
+function closeMapUi() {
+  closedAt = performance.now();
+  const h = mapHandle; mapHandle = null;
+  try { h && h.close && h.close(); } catch (e) { console.error(e); }
+  mapRoot.replaceChildren(); mapRoot.hidden = true; hudRoot.hidden = false;
+  state.scene = 'mine';
+  syncMode();
+}
+function hideMap() {
+  if (!mapHandle) return;
+  closeMapUi();
+  const hm = homeMine || mine;                    // a drill site claimed on the map deepens the HOME mine (also if a level were open)
+  if (hm && !regenerating && hm.h !== heightFor(mineDepth(state)) && canDeepen(hm)) {   // v6 mine: grow the arrays in place, generate only the new rows
+    deepen(hm, heightFor(mineDepth(state)));
+    toast('ui.toast.deeper', { n: mineDepth(state) }); save();
+  } else if (hm && !regenerating && hm.h !== heightFor(mineDepth(state))) {   // a drill site was claimed: deepen this (old) mine by regenerating it
+    const old = hm;
+    buildMine(state.mine.seed, getDelta(old), { player: { ...old.player }, cam: { ...old.cam } })
+      .then(() => { toast('ui.toast.deeper', { n: mineDepth(state) }); save(); })
+      .catch((e) => console.error(e));
+  } else save();
+}
+
+// ---------- the abandoned mine (level scene) ----------
+// enterLevel: from the map card. The level is built first, then the visit is recorded (one visit per hex), the map closes and the level becomes the active mine; the home
+// mine stays in memory exactly as it was. exitLevel (the entrance's "Takaisin kartalle", or the pause menu) puts it back, reopens the map on the same hex and the
+// Kotikaivos button goes on as always. Whatever is in the backpack stays there; the level's terrain is dropped.
+async function enterLevel(q, r) {
+  if (homeMine || regenerating || state.scene !== 'map' || !mine || !canEnter(state, q, r).ok) return false;
+  const info = levelInfo(state, q, r);
+  const wasRegen = regenerating;                  // (always false here: guarded above) restore, never force
+  regenerating = true;
+  let lm = null;
+  try { lm = await createMine({ kind: 'abandoned', seed: info.seed, biome: info.biome }); }
+  catch (e) { console.error(e); toast('mine.level.fail'); }
+  finally { regenerating = wasRegen; }
+  if (!lm || state.scene !== 'map' || !mapHandle || !canEnter(state, q, r).ok) return false;
+  flushPickups(mine);
+  closeMapUi();
+  beginVisit(state, q, r);
+  homeMine = mine; mine = lm; levelDeep = false; leaveAt = -1e9;
+  makeRenderer();
+  lm.cam.snap = true;
+  toast('mine.level.enter');
+  save();
+  return true;
+}
+// A visit cut short by a tab kill / reload (map.abandoned[key].active, saved with the visit): ONE reload rebuilds the deterministic level and resumes at the entrance
+// (dug terrain is gone; the chest state comes from the record, so the loot is never paid twice). The resume is used up at once; the next reload lands on the map.
+async function resumeLevel() {
+  const rv = resumableVisit(state);
+  if (!rv || homeMine || !mine) return false;
+  const info = levelInfo(state, rv.q, rv.r), wasRegen = regenerating;
+  regenerating = true;
+  let lm = null;
+  try { lm = await createMine({ kind: 'abandoned', seed: info.seed, biome: info.biome }); }
+  catch (e) { console.error(e); }
+  finally { regenerating = wasRegen; }
+  if (!lm) { const rec = visitRecord(state, rv.q, rv.r); if (rec) rec.active = false; return false; }
+  const rec = resumeVisit(state, rv.q, rv.r);
+  if (rec.opened && lm.vault) lm.vault.opened = true;
+  homeMine = mine; mine = lm; levelDeep = false; leaveAt = -1e9;
+  state.scene = 'mine';
+  makeRenderer();
+  lm.cam.snap = true;
+  return true;
+}
+// Leaving by accident is easy to do and cannot be undone: while the vault is unopened the leave needs a second press within 2 s.
+let leaveAt = -1e9, levelDeep = false;          // levelDeep: the player has been well below the entrance once (the exit button stays out of the way until then)
+function confirmLeave() {
+  if (!mine || mine.kind !== 'abandoned' || !mine.vault || mine.vault.opened) return true;
+  const now = performance.now();
+  if (now - leaveAt <= 2000) return true;
+  leaveAt = now; toast('mine.level.confirmLeave');
+  return false;
+}
+function exitLevel() {
+  if (!homeMine || regenerating) return false;
+  refundCharges(mine, state); flushPickups(mine);
+  mine = homeMine; homeMine = null; endVisit(state);
+  makeRenderer();
+  toast('mine.level.left');
+  showMap();                                   // the same hex; Kotikaivos returns to the home mine where it was left
+  return true;
+}
+
+// ---------- interaction ----------
+function nearWhat() {
+  if (!mine) return null;
+  if (mine.kind === 'abandoned') {              // a level has no shop, chest, museum, beacons or elevator: the vault chest and the way out
+    if (nearVault(mine)) return 'vault';
+    return nearExit(mine) && (levelDeep || (mine.vault && mine.vault.opened)) ? 'exit' : null;
+  }
+  // the nearest interactable wins (zones overlap); ties keep the order shop, chest, beacon, museum, elevator
+  const p = mine.player, c = [];
+  const chestRide = !!mine.elevator && isRiding(mine) && hasElevChest(state);          // on the cabin E stores into the elevator chest; the call button is not offered while riding anyway
+  const atStation = chestRide && mine.elevator.y <= mine.elevator.top + 0.5;          // ...except at the top station: the shop / beacon / museum / chamber beside it may be what E is wanted for (the HUD keeps a store button)
+  if (nearShop(mine)) c.push(['shop', Math.max(mine.shop.x0 - p.x, 0, p.x - mine.shop.x1)]);   // distance to the building's span
+  if (nearChest(mine)) c.push(['chest', Math.abs(p.x - mine.chest.x)]);
+  if (mine.treasure && nearTreasure(mine, state.mine.chamber)) c.push(['treasure', 0]);
+  const bi = nearBeacon(mine);
+  if (bi >= 0) c.push(['beacon', Math.abs(p.x - mine.beacons[bi].x)]);
+  if (nearMuseum(mine)) { const s = mine.museumSite; c.push(['museum', Math.max(s.x0 - p.x, 0, p.x - s.x1)]); }
+  if (nearElevator(mine)) c.push(['elevator', elevatorDistance(mine)]);
+  let best = null;
+  for (const e of c) if (!best || e[1] < best[1] - 1e-9) best = e;
+  if (chestRide && !(atStation && best)) return 'elevChest';
+  return best ? best[0] : null;
+}
+/** Riding a cabin with the chest while E does something else (top station): the HUD shows a second button for storing. */
+const storeOffered = () => !!mine && mine.kind !== 'abandoned' && !!mine.elevator && isRiding(mine) && hasElevChest(state) && nearWhat() !== 'elevChest';
+function storeElevChest() {
+  const r = storeMinerals(state);
+  if (r.ok) { toast('mine.elevChestStored', { n: Math.round(r.n), v: Math.round(r.value).toLocaleString('fi-FI') }); bus.emit('sfx', { id: 'sell' }); save(); }
+  else toast('mine.elevChestEmpty');
+}
+function interact() {
+  const n = nearWhat();
+  if (n === 'shop') openShopOverlay();
+  else if (n === 'museum') openMuseumOverlay();
+  else if (n === 'treasure') { openChamber(state, mine); save(); }
+  else if (n === 'vault') { if (openVault(state, mine).ok) save(); }
+  else if (n === 'exit') { if (confirmLeave()) exitLevel(); }
+  else if (n === 'chest') { storeAll(state); toast('ui.toast.stored'); }
+  else if (n === 'beacon') { teleportToShop(mine); toast('ui.toast.beaconHome'); }
+  else if (n === 'elevChest') storeElevChest();
+  else if (n === 'elevator') callElevator(mine);
+}
+
+// ---------- simulation ----------
+// Converts aim screen px (CSS px) to world cells; prefers the renderer's own screenToWorld.
+const fallbackView = { screenToWorld: (x, y) => ({ x: mine.cam.x + x / cellPx(), y: mine.cam.y + y / cellPx() }) };
+const view = () => (renderer && renderer.screenToWorld ? renderer : fallbackView);
+function simStep() {
+  const inp = input.frame();
+  // Prices run on game time in every scene (mine, shop open, map); only a mine rebuild pauses them.
+  if (!regenerating) {
+    tickMarket(state, STEP);
+    // Orders (and contracts, merchant) tick on the same clock, but not behind the pause / inventory / craft menus (the shop and the map keep it running).
+    if (!overlay || overlay.kind === 'shop') {
+      const od = tickOrders(state, STEP);
+      if (od.lost > 0) toast(od.lost > 1 ? 'shop.orders.expiredToastN' : 'shop.orders.expiredToast', { n: od.lost });
+      tickContracts(state, STEP);                        // price contracts and the travelling merchant's 8-minute clock run on the same time
+      if (tickWanderer(state, STEP)) { if (state.scene === 'map') bus.emit('wanderer:moved'); else toast('map.wanderer.moved'); }
+    }
+  }
+  if (mine && !regenerating && (overlay || state.scene === 'map')) energyTick(mine, state, null, false, STEP);   // heat cools and the air tank refills behind menus too
+  if (state.scene === 'map') { if (inp.pause && performance.now() - closedAt > 200) hideMap(); return; }
+  if (regenerating) return;                     // mine is being rebuilt: no menus, interaction or new builds meanwhile
+  if (inp.pause && performance.now() - closedAt < 200) inp.pause = false;
+  if (inp.pause) { if (overlay) closeOverlay(); else openPause(); }
+  else if (inp.inventory) { if (overlay && overlay.kind === 'inventory') closeOverlay(); else openInv(); }
+  else if (inp.craft) { if (overlay && overlay.kind === 'craft') closeOverlay(); else openCraftMenu(); }
+  if (overlay) return;
+  if (inp.hotbar !== null && inp.hotbar !== undefined) {
+    if (mine.player.hook && inp.hotbar === state.player.sel && state.player.hotbar[inp.hotbar] === 'hook') inp.hookRelease = true;   // tapping the hook slot again lets go (phone)
+    state.player.sel = inp.hotbar;
+  }
+  if (inp.wheel) for (let k = Math.abs(inp.wheel); k > 0; k--) state.player.sel = nextSlot(state.player.hotbar, state.player.sel, inp.wheel);
+  if (inp.interact) interact();
+  updateMine(mine, state, inp, STEP, view());
+  if (homeMine && !levelDeep && mine.entrance && mine.player.y >= SURFACE_ROW + 8) levelDeep = true;
+  state.stats.playMs += STEP * 1000;
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (leaving) return;
+  // Frame cap: skip whole frames; the fixed-step sim keeps game speed equal at every cap.
+  const cap = state.settings.fpsCap || 0;
+  if (cap) {
+    const iv = 1000 / cap, since = now - lastDraw;
+    if (lastDraw && since < iv - Math.max(1, iv * 0.1)) return;
+    lastDraw = lastDraw && since < iv * 2 ? now - (since % iv) * (since >= iv ? 1 : 0) : now;   // keep phase so 120-on-144 etc. average the cap
+  } else lastDraw = now;
+  const dtMs = lastT ? now - lastT : 16.7; lastT = now;
+  const dt = Math.min(dtMs / 1000, MAX_FRAME);
+  acc += dt * speed;
+  let n = 0;
+  while (acc >= STEP && n < 12) { simStep(); acc -= STEP; n++; }
+  if (n === 12) acc = 0;
+  sinceSave += dtMs;
+  if (sinceSave >= AUTOSAVE_MS) save();
+  if (mine && renderer && !regenerating) {
+    if (state.scene === 'mine') {
+      renderer.draw(state, mine.cam);
+      hud.update(state, mine, overlay ? null : nearWhat(), !overlay && storeOffered());
+    }
+  }
+  if (audio) audio.frame(dt, state.scene === 'mine' && !overlay && !regenerating);
+  debug.frame(dtMs);
+}
+
+// ---------- boot ----------
+// The menu's own settings panel works on the device settings alone (no game is loaded yet): a stub input captures the next key for rebinding.
+function menuSettingsPanel(storage, getDevice, setDevice) {
+  return (onClose) => {
+    const s = { cellPx: 4, zoom: defaultZoom(), bindings: null, reducedMotion: prefersReducedMotion(), resolution: 'auto', fpsCap: 0, ...getDevice() };
+    let off = null;
+    const stub = {
+      cancelCapture() { if (off) { off(); off = null; } },
+      captureNextKey(cb) { const f = (e) => { e.preventDefault(); e.stopPropagation(); off(); off = null; cb(e.code); }; window.addEventListener('keydown', f, true); off = () => window.removeEventListener('keydown', f, true); },
+      setBindings() {},
+    };
+    const persist = () => { const d = pickDevice(s); setDevice(d); writeDeviceSettings(storage, d).catch((e) => console.error(e)); };
+    const h = openSettings(overlayRoot, { state: { settings: s }, input: stub, deviceOnly: true, titleKey: 'menu.settings',
+      onChange: (key) => { if (key === 'reducedMotion') document.documentElement.classList.toggle('reduced', s.reducedMotion); persist(); },
+      onSave: async () => { persist(); },
+      onClose: () => { persist(); overlayRoot.replaceChildren(); onClose(); } });
+    return h;
+  };
+}
+async function startChoice(choice, saver) {
+  const { slots } = saver;
+  if (choice.kind === 'play') {
+    saver.setSlot(choice.id);
+    let saved = null;
+    try { saved = await saver.load(); } catch (e) { console.error(e); }
+    if (!saved) { saver.setSlot(null); throw new Error(t('menu.err.load')); }
+    state = saved.state;
+    slots.setLast(choice.id).catch((e) => console.error(e));
+    return saved;
+  }
+  const id = await slots.freeId();                       // throws 'full' at 8 slots
+  saver.setSlot(id);
+  try {
+    const devCode = consumeDevMapCode(), slotName = devCode ? (choice.name + ' (kartta ' + devCode + ')').slice(0, 32) : choice.name;   // debug panel: a throwaway game on map code 2 or 3 (a normal new game takes its map from the menu: 2 or 3)
+    state = newGame(choice.seed, { mapVersion: devCode || choice.mapVersion, name: slotName });
+    if (!deviceSettings) state.settings.reducedMotion = prefersReducedMotion();
+    else Object.assign(state.settings, deviceSettings);
+    await saver.save(state, null, { fresh: true });      // explicit empty delta, no .bak copy; the first blob goes in before the card exists, so a card never lacks its data
+    await slots.createSlot({ id, name: slotName, state });
+  } catch (e) { saver.setSlot(null); state = null; throw e; }
+  return null;
+}
+let deviceSettings = null;
+const usesLocalStorage = () => { try { return !window.indexedDB || localStorage.getItem('kaivos:slots') !== null; } catch (e) { return false; } };   // the data really lives in localStorage (no IndexedDB, or the fallback took over)
+async function boot() {
+  loadTuning();
+  audio = initAudio({ getMine: () => mine, getState: () => state });   // sounds: unlocked by the first click / key press; settings live in Asetukset
+  const saver = await preloadSaver();
+  warmGenerator();                                       // the generator worker loads while the menu shows
+  const { slots, storage } = saver;
+  let notice = '', legacyBad = false;
+  const runLegacy = async () => {                         // legacy 'save' -> slot (first run) or -> a new slot when an old tab saved a newer game later; a failed copy blocks Uusi peli until it works
+    try {
+      const r = await slots.syncLegacy(); legacyBad = false;
+      if (r.result === 'full') return t('menu.warn.legacyFull');
+      if (r.result === 'imported') { const m = r.index.list.find((x) => x.id === r.id); return t('menu.info.legacyImported', { name: m ? m.name : r.id }); }
+      return '';
+    } catch (e) { console.error(e); legacyBad = true; return t('menu.err.legacy', { msg: e && e.message ? e.message : String(e) }); }
+  };
+  notice = await runLegacy();
+  deviceSettings = await readDeviceSettings(storage).catch(() => null);
+  if (!deviceSettings) {                                  // first run after the update: the device settings are copied once from the current save (the last played slot)
+    try {
+      const { last } = await slots.listSlots();
+      if (last) { saver.setSlot(last); const cur = await saver.load(); saver.setSlot(null); if (cur) { deviceSettings = pickDevice(cur.state.settings); await writeDeviceSettings(storage, deviceSettings); } }
+    } catch (e) { console.error(e); saver.setSlot(null); }
+  }
+  if (deviceSettings) document.documentElement.classList.toggle('reduced', deviceSettings.reducedMotion === true);
+  const menuRoot = $('menu-root');
+  let saved = null;
+  for (;;) {
+    loading.hidden = true;
+    const choice = await openStartMenu(menuRoot, { slots, notice, legacyBlocked: () => legacyBad, retryLegacy: async () => ({ notice: await runLegacy() }),
+      usage: async () => ({ localChars: usesLocalStorage() ? localStorageChars(localStorage) : null, legacyChars: await slots.legacyChars() }), desktop: matchMedia('(pointer: fine)').matches, defaultSeed: () => (Math.random() * 2 ** 32) >>> 0,
+      openSettings: menuSettingsPanel(storage, () => deviceSettings || {}, (d) => { deviceSettings = d; }) });
+    notice = '';
+    $('loading-text').textContent = t('menu.loading'); loading.hidden = false;
+    try { saved = await startChoice(choice, saver); break; }
+    catch (e) { console.error(e); notice = e && e.message === 'full' ? t('menu.new.full') : /quota/i.test(String(e && (e.name + e.message))) ? t('menu.warn.quotaErr') : (choice.kind === 'play' ? e.message : t('menu.err.create', { msg: e && e.message ? e.message : String(e) })); }
+  }
+  if (saved && deviceSettings) Object.assign(state.settings, deviceSettings);   // loaded games take the device settings (a new game got them in startChoice)
+  deviceJson = JSON.stringify(pickDevice(state.settings));
+  if (!deviceSettings) { deviceSettings = pickDevice(state.settings); writeDeviceSettings(storage, deviceSettings).catch((e) => console.error(e)); }
+  tuning.cellPx = state.settings.cellPx;
+  document.documentElement.classList.toggle('reduced', state.settings.reducedMotion);
+
+  input = createInput(canvas, state.settings);
+  hud = createHud(hudRoot, { trigger: (name, value) => input.trigger(name, value), store: () => { if (mine && !overlay && storeOffered()) storeElevChest(); } });
+  createHover(hudRoot, { canvas, state: () => state, mine: () => mine, view: () => renderer, blocked: () => !!overlay || regenerating || state.scene !== 'mine' });
+  tuningPanel = createTuningPanel(devRoot, {
+    onChange: (k) => { if (k === 'cellPx') { state.settings.cellPx = Math.round(tuning.cellPx); renderer.resize(); renderer.invalidateAll(); } },
+  });
+  debug = createDebug(devRoot, { state, getMine: () => mine, regenerate: (seed, opts) => regenerate(seed, opts), setSpeed: (n) => { speed = n; }, cellPx });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'F3') { e.preventDefault(); debug.toggle(); }
+    else if (e.code === 'F4') { e.preventDefault(); tuningPanel.toggle(); }
+  });
+  input.setPlayerScreen(() => {
+    if (!mine) return { x: 0, y: 0 };
+    const cp = cellPx(); const p = mine.player, c = mine.cam || { x: 0, y: 0 };
+    return { x: (p.x - c.x) * cp, y: (p.y - 5 - c.y) * cp };   // chest, matches the aim origin
+  });
+
+  await buildMine(state.mine.seed, saved ? saved.mineDelta : null);
+  window.addEventListener('resize', () => renderer && renderer.resize());
+  window.addEventListener('orientationchange', () => renderer && renderer.resize());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+  window.addEventListener('pagehide', () => { save(); });
+  if (saved && state.scene === 'map' && await resumeLevel()) save();   // the resume is used up on disk at once
+  loading.hidden = true;
+  if (saved && state.map.appraisal) {   // migration v18: every old claim was appraised once; say what came out (one time)
+    const list = state.map.appraisal.map((n, i) => (n ? n + ' × ' + tierName(i).toLowerCase() : null)).filter(Boolean).join(', ');
+    delete state.map.appraisal; toast('ui.toast.appraised', { list }); save();
+  }
+  if (saved && state.player.gearNote) { delete state.player.gearNote; toast('ui.toast.vestGear'); save(); }   // migration v19: the cooling vest became heat gear tier 1 (one time)
+  let perkN = 0;
+  announcePerks(state, (key, vars) => { const k = ++perkN; setTimeout(() => toast(key, vars), 1200 * k); });   // old saves: one toast per perk already reached (level >= 10), one at a time; remembered in uiMemory
+  if (state.scene === 'map') showMap(); else syncMode();
+  requestAnimationFrame(frame);
+  window.__game = { slots, saver, get state() { return state; }, get mine() { return mine; }, get homeMine() { return homeMine; }, get renderer() { return renderer; }, save, showMap, enterLevel, exitLevel,
+    genBiome(biome, seed = 4242, all = true, features = null) { return regenerate(seed, { biome, all, features }); },   // debug / smoke tests: a fresh mine of a biome, every mineral unlocked
+    advanceMarket(sec) { for (let left = sec; left > 0; left -= 60) tickMarket(state, Math.min(60, left)); } };   // debug / smoke tests
+}
+
+$('loading-text').textContent = t('ui.loading');
+boot().catch((e) => {
+  console.error(e);
+  const p = $('loading-text'); p.textContent = t('ui.loadError', { msg: e && e.message ? e.message : String(e) });
+  const b = document.createElement('button'); b.className = 'btn pink'; b.type = 'button'; b.textContent = t('ui.reload'); b.onclick = () => location.reload();
+  p.append(document.createElement('br'), b);
+  loading.hidden = false;
+});
