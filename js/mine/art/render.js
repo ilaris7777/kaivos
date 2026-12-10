@@ -65,10 +65,23 @@ export function viewPx(settings, fallback = 4) {
 // Desktop render resolutions (width of the backing canvas). 'auto' = the screen's own pixel density (max 3).
 export const RESOLUTIONS = { auto: 0, hd: 1280, fullhd: 1920, qhd: 2560, uhd: 3840 };
 /** Device pixels per CSS pixel for a resolution setting and a canvas CSS width. */
-export function renderScale(res, cssW, devDpr) {
+export function renderScale(res, cssW, devDpr, lean = 0) {
   const target = RESOLUTIONS[res];
-  if (!target || !cssW) return Math.min(devDpr || 1, 3);
+  if (!target || !cssW) return lean ? leanScale(Math.min(devDpr || 1, 3), lean) : Math.min(devDpr || 1, 3);
   return Math.max(0.5, Math.min(4, target / cssW));
+}
+
+/**
+ * Desktop 'auto': the fewest backing pixels that still give the same picture. A cell is TX texels, so at dpr d a texel is d * cellPx / TX device px. When the
+ * screen's dpr is a whole k times a smaller scale whose texel is still a whole number of px, the canvas is drawn at that scale and the browser blows it up
+ * k times with image-rendering: pixelated: every texel stays as sharp, with k*k times fewer pixels to fill (a 4K / 200 % screen: 4x fewer).
+ */
+export function leanScale(dpr, cellPx) {
+  for (let k = Math.floor(dpr); k >= 2; k--) {
+    const r = dpr / k, tex = r * cellPx / TX;
+    if (Math.abs(r - Math.round(r)) < 1e-6 && Math.abs(tex - Math.round(tex)) < 1e-6 && tex >= 1) return r;
+  }
+  return dpr;
 }
 
 export function createRenderer(canvas, mine) {
@@ -517,6 +530,7 @@ export function createRenderer(canvas, mine) {
     reduced = !!(state && state.settings && state.settings.reducedMotion);
     chestOwned = !!(state && state.player && state.player.elevator && state.player.elevator.chest === 1);
     cellPx = viewPx(state && state.settings, tuning.cellPx);
+    if (lean && leanPx !== cellPx) resize();     // zoom / cell size changed: pick the lean scale again
     const s = dpr * cellPx, cw = canvas.width, chh = canvas.height;
     const vw = canvas.clientWidth / cellPx, vh = canvas.clientHeight / cellPx;
     const p = mine.player;
@@ -542,7 +556,10 @@ export function createRenderer(canvas, mine) {
     ctx.imageSmoothingEnabled = false;
     const sg = ctx.createLinearGradient(0, Math.round((-camY) * s), 0, Math.round((SURFACE_ROW - camY) * s));
     sg.addColorStop(0, look.sky[0]); sg.addColorStop(1, look.sky[1]);
-    ctx.fillStyle = sg; ctx.fillRect(0, 0, cw, chh);
+    // the sky shows only above the highest surface cell (sky cells are transparent in the chunks; everything below is opaque rock / back wall / edge ground)
+    if (skyOf !== mine.surface) { skyOf = mine.surface; skyRow = 0; for (let i = 0; i < mine.surface.length; i++) skyRow = Math.max(skyRow, mine.surface[i]); }
+    const skyH = Math.min(chh, Math.max(0, Math.ceil((skyRow + 2 - camY) * s)));
+    if (skyH > 0) { ctx.fillStyle = sg; ctx.fillRect(0, 0, cw, skyH); }
 
     if (camY + vh > mine.h) {      // below the bedrock floor: fade to black
       const t = Math.round((mine.h - camY) * s), bg = ctx.createLinearGradient(0, t, 0, t + 12 * s);
@@ -849,10 +866,13 @@ export function createRenderer(canvas, mine) {
     ctx.setLineDash([]);
   }
 
-  let resolution = 'auto';
-  function resize(res) {
+  let resolution = 'auto', lean = false, skyOf = null, skyRow = 0;
+  let leanPx = 0;                               // desktop auto: the view px the lean scale was picked for (0 = full dpr, phones)
+  function resize(res, opts) {
     if (res) resolution = res;
-    dpr = renderScale(resolution, canvas.clientWidth, (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1);
+    if (opts && 'lean' in opts) lean = !!opts.lean;
+    leanPx = lean ? cellPx : 0;
+    dpr = renderScale(resolution, canvas.clientWidth, (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1, leanPx);
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
   }

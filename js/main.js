@@ -96,7 +96,8 @@ async function toMainMenu() {
 function makeRenderer() {                    // the renderer is recreated per mine (home mine, level)
   if (renderer && renderer.destroy) renderer.destroy();
   renderer = createRenderer(canvas, mine);
-  renderer.resize(matchMedia('(pointer: fine)').matches ? (state.settings.resolution || 'auto') : 'auto');
+  const desk = matchMedia('(pointer: fine)').matches;
+  renderer.resize(desk ? (state.settings.resolution || 'auto') : 'auto', { lean: desk });   // desktop auto: lean scale (same picture, fewer pixels)
   renderer.invalidateAll();
 }
 let buildId = 0;
@@ -394,6 +395,22 @@ function simStep() {
   if (homeMine && !levelDeep && mine.entrance && mine.player.y >= SURFACE_ROW + 8) levelDeep = true;
   state.stats.playMs += STEP * 1000;
 }
+// Smooth motion: the sim runs at a fixed 60 Hz, so on a 120 / 144 Hz screen a frame moves the hero 0 or 1 steps (judder). The renderer draws the hero and
+// the elevator cabin between the last two sim states (alpha = leftover time / STEP); the real positions are put back right after the draw.
+const prev = { mine: null, x: 0, y: 0, el: null, ey: 0 };
+function snapPrev() {
+  if (!mine) return;
+  prev.mine = mine; prev.x = mine.player.x; prev.y = mine.player.y;
+  prev.el = mine.elevator || null; prev.ey = prev.el ? prev.el.y : 0;
+}
+function drawSmooth(alpha) {
+  const p = mine.player, x = p.x, y = p.y, el = mine.elevator, ey = el ? el.y : 0;
+  const ok = prev.mine === mine && Math.abs(x - prev.x) < 4 && Math.abs(y - prev.y) < 4;   // a teleport / new mine: no blend
+  if (ok) { p.x = prev.x + (x - prev.x) * alpha; p.y = prev.y + (y - prev.y) * alpha; }
+  if (el && prev.el === el && Math.abs(ey - prev.ey) < 4) el.y = prev.ey + (ey - prev.ey) * alpha;
+  try { renderer.draw(state, mine.cam); }
+  finally { p.x = x; p.y = y; if (el) el.y = ey; }
+}
 function frame(now) {
   requestAnimationFrame(frame);
   if (leaving) return;
@@ -408,13 +425,13 @@ function frame(now) {
   const dt = Math.min(dtMs / 1000, MAX_FRAME);
   acc += dt * speed;
   let n = 0;
-  while (acc >= STEP && n < 12) { simStep(); acc -= STEP; n++; }
+  while (acc >= STEP && n < 12) { snapPrev(); simStep(); acc -= STEP; n++; }
   if (n === 12) acc = 0;
   sinceSave += dtMs;
   if (sinceSave >= AUTOSAVE_MS) save();
   if (mine && renderer && !regenerating) {
     if (state.scene === 'mine') {
-      renderer.draw(state, mine.cam);
+      drawSmooth(Math.min(1, acc / STEP));
       hud.update(state, mine, overlay ? null : nearWhat(), !overlay && storeOffered());
     }
   }
