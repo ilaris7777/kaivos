@@ -8,6 +8,7 @@ import { lineOwned } from '../../shop/model/economy.js';
 import { GEAR } from '../data/heat.js';
 import { QUALITY_COLOR } from '../../map/data/quality.js';
 import { itemInfo, backpackStats, fmtAmount, makeIcon, slotName } from './hud.js';
+import { dropItem, dropNeedsConfirm } from '../model/backpack.js';
 
 /** Everything that can sit on the hotbar. */
 export const HOTBAR_ITEMS = ['pickaxe', 'shovel', 'axe', 'drill', 'jackhammer', 'dynamite', 'hook', 'wedge', 'ladder', 'platform', 'rope', 'beacon'];
@@ -29,7 +30,7 @@ export function dropOnHotbar(hb, item, fromSlot, to) {
 }
 
 export function listItems(items) {
-  return Object.entries(items).filter(([, n]) => n > 0.004).map(([k, n]) => ({ ...itemInfo(k), amount: n }))
+  return Object.entries(items).filter(([, n]) => n > 0.004).map(([k, n]) => ({ ...itemInfo(k), key: k, amount: n }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -41,11 +42,23 @@ export function openInventory(root, ctx) {
     h('div', { class: 'panel overlay-panel' },
       h('div', { class: 'overlay-head' }, h('h2', { text: t('ui.inv.title') }), h('button', { class: 'btn', type: 'button', text: t('ui.close'), onclick: close })),
       body));
-  const col = (title, items) => {
+  // Pudota (0.42): a drop button on each backpack row; a stack worth DROP_CONFIRM_VALUE $ or more (not filler) asks twice (the button turns into "Varmasti?" for 3 s).
+  let armed = null, armedAt = 0;
+  const dropBtn = (i) => {
+    const sure = armed === i.key && performance.now() - armedAt < 3000;
+    return h('button', { class: 'btn small drop' + (sure ? ' pink' : ''), type: 'button', text: t(sure ? 'ui.inv.dropSure' : 'ui.inv.drop'), title: t('ui.inv.dropTip', { name: t(i.name) }),
+      'aria-label': t('ui.inv.dropTip', { name: t(i.name) }),
+      onclick: () => {
+        if (dropNeedsConfirm(i.key, i.amount) && !sure) { armed = i.key; armedAt = performance.now(); }
+        else { dropItem(state, i.key); armed = null; }
+        sig = ''; render();
+      } });
+  };
+  const col = (title, items, drop = false) => {
     const list = listItems(items);
     return h('section', { class: 'col' }, h('h3', { text: title }),
       list.length ? h('ul', { class: 'items' }, list.map((i) => h('li', { style: i.rarity ? `border-left-color:${i.color}` : '' },
-        h('span', { class: 'nm', text: t(i.name), style: `color:${i.color}` }), h('span', { class: 'amt', text: fmtAmount(i.amount) }))))
+        h('span', { class: 'nm', text: t(i.name), style: `color:${i.color}` }), h('span', { class: 'amt', text: fmtAmount(i.amount) }), ...(drop ? [dropBtn(i)] : []))))
         : h('p', { class: 'muted', text: t('ui.inv.empty') }));
   };
   // ---- tools & hotbar: drag a tool (or a slot) onto a slot; drag a slot back to the tool list to empty it.
@@ -113,7 +126,7 @@ export function openInventory(root, ctx) {
     body.replaceChildren(
       h('p', { class: 'weight', text: t('ui.inv.weight', { w: bs.weight.toFixed(1).replace('.', ','), max: Math.round(bs.max) }) }),
       ...toolBar(),
-      h('div', { class: 'cols' }, col(t('ui.inv.backpack'), state.backpack.items), col(t('ui.inv.storage'), state.storage.items)),
+      h('div', { class: 'cols' }, col(t('ui.inv.backpack'), state.backpack.items, true), col(t('ui.inv.storage'), state.storage.items)),
       h('h3', { text: t('ui.inv.upgrades') }),
       h('p', { class: 'muted', text: ['pickPower', 'pickSpeed', 'shovelSpeed', 'capacity', ...Object.keys(TOOL_LINES).filter((k) => lineOwned(state, k))].map((k) => (TOOL_LINES[k] ? t('tool.' + TOOL_LINES[k].tool) + ' ' : '') + t('up.' + k) + ' ' + (u[k] || 0)).join(' · ') }),
       h('h3', { text: t('gear.heading') }),

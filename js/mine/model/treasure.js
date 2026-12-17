@@ -26,14 +26,15 @@ export function lootGems(state) {
 
 /**
  * Loot of one chest: { money, gems: [{ mat, n }], relic: id | null } and, for a chest with a pinned quality tier, `tier`, `gear` ({ kind, tier } | null) and `veinMap` ({ q, r, mat, tier } | null, only Legendary / Mythic).
- * kind 'chamber': money 1500-4000 x (depthM / 50), 1-2 units of one gem. kind 'abandoned' (chunk 7): money 2000-6000 x max(1, (1 + dist / 12) / 2), 1-3 units, 25 % chance of a relic the player does not own.
- * `seed` = the mine seed (chamber) or the hex hash (abandoned). `tier` (1..6, phase 4.5 chunk 7): money x1.1..x3, +0..3 gem units, the gear chance by tier (T2 only from a chamber in a mine of 150 m or more, T3 only from
+ * kind 'chamber': money 1500-4000 x (depthM / 50), 1-2 units of one gem. kind 'abandoned' (chunk 7): money 1200-3600 (0.42; was 2000-6000) x max(1, (1 + dist / 12) / 2), 1-3 units, 25 % chance of a relic the player does not own.
+ * `scale` (event only, 0..1): the early-slot ramp of the event (genEvent.eventScale), multiplies the money. `seed` = the mine seed (chamber) or the hex hash (abandoned). `tier` (1..6, phase 4.5 chunk 7): money x1.1..x3, +0..3 gem units, the gear chance by tier (T2 only from a chamber in a mine of 150 m or more, T3 only from
  * a vault at distance 16+ or a chamber of 300 m or more) and the Suonikartta. No tier (0 / undefined: a chest made before quality) pays exactly the old formula and draws nothing extra.
  */
-export function lootFor(state, { kind = 'chamber', seed = 1, depthM = 50, dist = 0, tier = 0 } = {}) {
+export function lootFor(state, { kind = 'chamber', seed = 1, depthM = 50, dist = 0, tier = 0, scale = 1 } = {}) {
   const T = TREASURE[kind] || TREASURE.chamber, rng = mulberry32((seed ^ Math.imul(SALT_LOOT, 0x9E3779B1) ^ kindSalt(kind)) >>> 0);
   const base = T.money[0] + rng() * (T.money[1] - T.money[0]);
-  const scale = kind === 'event' ? 1 : kind === 'abandoned' ? Math.max(1, (1 + dist / T.distRef) / 2) : Math.max(0.2, depthM / T.depthRef);
+  const evScale = Number.isFinite(scale) && scale > 0 ? Math.min(1, scale) : 1;   // an event prize of an early slot (EVENT.RAMP, 0.42 balance): money only
+  scale = kind === 'event' ? evScale : kind === 'abandoned' ? Math.max(1, (1 + dist / T.distRef) / 2) : Math.max(0.2, depthM / T.depthRef);
   const gems = lootGems(state), nGem = T.gems[0] + Math.floor(rng() * (T.gems[1] - T.gems[0] + 1));
   const mat = gems[Math.floor(rng() * gems.length) % gems.length], relicRoll = rng(), relicPick = rng();
   let relic = null;
@@ -97,9 +98,9 @@ export function nearTreasure(mine, chamber) { return !!chamber && !chamber.opene
  * Open any chest once: loot = lootFor(state, { kind, seed, depthM | dist }), paid through payLoot; `isOpened()` guards, `markOpened()` records it in the caller's state.
  * Returns { ok, loot } or { ok: false, reason: 'opened' }. Event: 'treasure' (the loot card lists the gems, so there is no separate pickup popup).
  */
-export function openChest(state, { kind = 'chamber', seed = 1, depthM = 50, dist = 0, tier = 0, isOpened = () => false, markOpened = () => {} } = {}) {
+export function openChest(state, { kind = 'chamber', seed = 1, depthM = 50, dist = 0, tier = 0, scale = 1, isOpened = () => false, markOpened = () => {} } = {}) {
   if (isOpened()) return { ok: false, reason: 'opened' };
-  const loot = lootFor(state, { kind, seed, depthM, dist, tier });
+  const loot = lootFor(state, { kind, seed, depthM, dist, tier, scale });
   markOpened();
   payLoot(state, loot);
   bus.emit('treasure', { loot, kind });

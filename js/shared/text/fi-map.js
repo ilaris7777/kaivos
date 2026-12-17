@@ -328,6 +328,7 @@ export default {
   'map.event.card.title': 'Tapahtuma: {name} · {tier}',
   'map.event.card.mats': 'Teemamineraalit: {list}. Tapahtuman kauppa maksaa niistä +{p} %.',
   'map.event.card.left': 'Aikaa jäljellä {t} (peliaikaa: kello käy vain kaivoksessa).',
+  'map.event.card.small': 'Pelin ensimmäiset tapahtumat ovat pienempiä: tämä on {p} % täydestä (mineraalit ja palkintoarkun raha).',
   'map.event.card.once': 'Yksi käynti: poistuminen päättää käynnin. Reppu säilyy.',
   'map.event.card.done': 'Kävit jo täällä.',
   'map.event.card.doneprize': 'Kävit jo täällä ja avasit palkintoarkun.',

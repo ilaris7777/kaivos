@@ -82,9 +82,9 @@ function assemble(f, seed, boosts, meta = {}) {
 /** Generate a mine. Tries a module Worker, falls back to the main thread. */
 /** Level generators by mine kind (a level has its own size and no boosts; the worker dispatches the same way). */
 export const LEVEL_GEN = { abandoned: generateAbandoned, event: generateEvent, hoard: generateHoard };
-export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier, plan, faults = false }) {
+export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier, plan, scale, faults = false }) {
   const lvl = !!LEVEL_GEN[kind];
-  const args = kind === 'abandoned' ? { kind, seed, biome } : kind === 'event' ? { kind, seed, theme, tier } : kind === 'hoard' ? { kind, seed, tier, plan } : { seed, w, h, boosts, unlocked, genVersion, biome, features, chamber, dev6, zones, deposits };   // a level has its own size (data/level.js, data/eventLevel.js) and no boosts
+  const args = kind === 'abandoned' ? { kind, seed, biome } : kind === 'event' ? { kind, seed, theme, tier, ...(scale != null ? { scale } : {}) } : kind === 'hoard' ? { kind, seed, tier, plan } : { seed, w, h, boosts, unlocked, genVersion, biome, features, chamber, dev6, zones, deposits };   // a level has its own size (data/level.js, data/eventLevel.js) and no boosts
   let f;
   if (typeof Worker !== 'undefined') { try { f = await fromWorker(args); } catch (e) { f = null; } }
   if (!f) { const t0 = Date.now(); f = lvl ? LEVEL_GEN[kind](args) : generate(args); f.ms = Date.now() - t0; }

@@ -27,7 +27,11 @@
 //  * BRIDGES (map code 2): BRIDGE_SHARE (30 %, vaihe5 Balance: 25-35 %) of the mine income goes into a bridge fund. When the reached islands have no frontier and no worthwhile find left and
 //    fund + BRIDGE_TOPUP (50 %) of the general cash pays the price, the bot walks to the pier of the best unreached neighbour (score: silhouette size x 1.5 for an unclaimed biome x 1.3 for a landmark
 //    flag x (1 + 0.25 ring) / price) and builds (real bridgePrice). "Affordable" = the first minute fund + top-up pays the cheapest first bridge (the vaihe5 I2 acceptance wording).
-//  * Workshops, mineral caches (Tulossa), gear caches, relics, events and the merchant are not modelled.
+//  * EVENTS (0.42, off by default so the K7 table stays comparable; --EVENTS=1 plays them): before each trip the bot walks (any passable hex, at most EVENT_MAX_STEPS) to a running
+//    event it has not visited when its gain beats the home income it gives up; it plays EVENT_MIN minutes, digs EVENT_DIG of the level's theme value (themeCells with the
+//    slot's eventScale) and sells it with the event bonus, and opens the prize (EVENT_PRIZE x scale x tier money factor). A myopic rule: it does not count the upgrade
+//    minerals it does not dig meanwhile, so it over-plays events. VAULT_MUL: what-if multiplier of the vault money (1 = the real TREASURE.abandoned).
+//  * Workshops, mineral caches (Tulossa), gear caches, relics and the merchant are not modelled.
 // Output per seed: earned money at 15 / 30 / 60 / 120 / 180 min (mine income + chests - steps; upgrades and bridges are investments and are NOT subtracted), chest money, cash, income, explored hexes,
 // bridges, the minute the first bridge is affordable / built, of the first Harvinainen (tier >= 3) deposit claim and of the first biome site claim, drill sites, claims.
 import '../js/map/model/mapgen2.js';
@@ -46,11 +50,15 @@ import { affixValues, amountMul, yieldMul } from '../js/map/data/quality.js';
 import { TREASURE, FEATURES } from '../js/mine/data/features.js';
 import { DIRS, within } from '../js/map/model/hex.js';
 import { VIEW_RADIUS, TOWER_RADIUS } from '../js/map/data/discoveries.js';
+import { eventsAt } from '../js/map/model/events.js';
+import { EVENT } from '../js/map/data/events.js';
+import * as GE from '../js/mine/model/genEvent.js';
 
 export const BOT = {
   TRIP_MIN: 5, SEC_PER_HEX: 2, STEP_PRICE: 10, MAX_STEPS: 8, MIN_STEPS: 4,
   NEW_MINE_MIN: 1.5, NEW_MINE_GAIN: 1.05, NEW_MINE_EVERY: 6,
   BRIDGE_SHARE: 0.3, BRIDGE_TOPUP: 0.5, PRICE_MUL: 1, EXPLORE_HOME: 0.5, HORIZON: 60, TOWER_VALUE: 150, ABANDONED_MIN: 3,
+  EVENTS: 0, EVENT_MIN: 6, EVENT_DIG: 0.8, EVENT_MAX_STEPS: 14, EVENT_PRIZE: 1500, VAULT_MUL: 1,
   GEODE_GAIN: 0.015, PIPE_GAIN: 0.05, SIGNATURE_AMOUNT: 1.1, AMOUNT_TO_INCOME: 0.7,
 };
 const SHARE_FILL = { soil: 0.06, sand: 0.06, clay: 0.06, gravel: 0.06, limestone: 0.08, granite: 0.12 };
@@ -103,7 +111,7 @@ export function runBot(seed, code, opts = {}) {
   const st = {
     t: 0, cash: 0, fund: 0, earned: 0, chests: 0, steps: 0, pos: { q: 0, r: 0 }, explored: new Set(), taken: new Set(),
     claims: [], zones: new Set(), geodeN: 0, pipeN: 0, ancient: 0, drills: 0, up: { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0 },
-    stock: {}, mine: { claims: [], zones: new Set(), geodes: 0, pipes: 0 }, lastNewMine: -99, chamberPending: 0,
+    vaults: 0, events: 0, eventN: 0, seenEv: new Set(), stock: {}, mine: { claims: [], zones: new Set(), geodes: 0, pipes: 0 }, lastNewMine: -99, chamberPending: 0,
     firstBridge: null, firstRare: null, firstBiome: null, bridgesAt: {}, rareIslands: null, log: [],
   };
   const firstPrice = code === 2 ? Math.min(...DIRS.map(([a, b]) => { const s0 = siteOf(w, bridgeKeyOf('0,0', a + ',' + b)); return s0 ? bridgePrice(0, s0.length) * P.PRICE_MUL : Infinity; })) : Infinity;
@@ -130,7 +138,7 @@ export function runBot(seed, code, opts = {}) {
   const idle = (minutes) => { st.t += minutes; markCheck(); };     // walking / new mine: no income
   const pendingMarks = marks.slice().sort((a, b) => a - b);
   function nextMark() { return pendingMarks.length ? pendingMarks[0] : Infinity; }
-  function markCheck() { while (pendingMarks.length && st.t >= pendingMarks[0] - 1e-9) { const m = pendingMarks.shift(); out.money[m] = Math.round(st.earned); out.cash[m] = Math.round(st.cash + st.fund); out.bridgesAt[m] = w.map.bridges.length; out.chestsAt = out.chestsAt || {}; out.chestsAt[m] = Math.round(st.chests); out.exploredAt = out.exploredAt || {}; out.exploredAt[m] = st.explored.size; out.rateAt = out.rateAt || {}; out.rateAt[m] = Math.round(rate()); } }
+  function markCheck() { while (pendingMarks.length && st.t >= pendingMarks[0] - 1e-9) { const m = pendingMarks.shift(); out.money[m] = Math.round(st.earned); out.cash[m] = Math.round(st.cash + st.fund); out.bridgesAt[m] = w.map.bridges.length; out.chestsAt = out.chestsAt || {}; out.chestsAt[m] = Math.round(st.chests); out.vaultsAt = out.vaultsAt || {}; out.vaultsAt[m] = Math.round(st.vaults); out.eventsAt = out.eventsAt || {}; out.eventsAt[m] = Math.round(st.events); out.eventNAt = out.eventNAt || {}; out.eventNAt[m] = st.eventN; out.exploredAt = out.exploredAt || {}; out.exploredAt[m] = st.explored.size; out.rateAt = out.rateAt || {}; out.rateAt[m] = Math.round(rate()); } }
 
   function buyUpgrades() {
     const p1 = st.claims.some((c) => PHASE1_UNLOCK.includes(MATERIALS[c.mat].id));
@@ -168,7 +176,7 @@ export function runBot(seed, code, opts = {}) {
     if (d.type === 'tower') return BOT.TOWER_VALUE;
     return 0;
   }
-  function abandonedMoney(q, r) { const T = TREASURE.abandoned, dist = D0(q, r); return (T.money[0] + T.money[1]) / 2 * Math.max(1, (1 + dist / T.distRef) / 2) * chestMoneyMul(chestTier('vault', w.seed, dist, q, r)); }
+  function abandonedMoney(q, r) { const T = TREASURE.abandoned, dist = D0(q, r); return P.VAULT_MUL * (T.money[0] + T.money[1]) / 2 * Math.max(1, (1 + dist / T.distRef) / 2) * chestMoneyMul(chestTier('vault', w.seed, dist, q, r)); }
   function chamberMoney() { const T = TREASURE.chamber; return (T.money[0] + T.money[1]) / 2 * Math.max(0.2, (50 + 10 * st.drills) / T.depthRef) * 1.2; }
 
   // ---- stepping on a hex: reveal, claim what is there
@@ -184,7 +192,7 @@ export function runBot(seed, code, opts = {}) {
     else if (d.type === 'biome') { st.zones.add(d.biome); st.taken.add(k); if (st.firstBiome == null) st.firstBiome = +st.t.toFixed(1); }
     else if (d.type === 'special') { if (d.kind === 'geode') st.geodeN++; else st.pipeN++; st.taken.add(k); }
     else if (d.type === 'ancientMap') { if (st.ancient < 3) { st.ancient++; st.taken.add(k); } }
-    else if (d.type === 'abandoned') { const m = abandonedMoney(q, r); st.cash += m; st.earned += m; st.chests += m; st.taken.add(k); idle(BOT.ABANDONED_MIN); }
+    else if (d.type === 'abandoned') { const m = abandonedMoney(q, r); st.cash += m; st.earned += m; st.chests += m; st.vaults += m; st.taken.add(k); idle(BOT.ABANDONED_MIN); }
     else if (d.type === 'tower') { st.taken.add(k); reveal(q, r, TOWER_RADIUS); for (const h of islandHexesOf(w, q, r)) st.explored.add(K(h.q, h.r)); }
     else st.taken.add(k);
   }
@@ -282,9 +290,35 @@ export function runBot(seed, code, opts = {}) {
     }
   }
 
+  // ---- rotating events (phase 5 chunk 11): the bot walks to a running event it has not visited (pins are visible through fog), plays EVENT_MIN minutes there (no home
+  //      income), digs EVENT_DIG of the theme value (themeCells x price x yield, the real level plan), sells it with the event bonus and opens the prize chest
+  //      (TREASURE.event mean x chest tier money factor). Prize and theme value follow the event's scale (eventScale, 0.42 ramp) when the model has one.
+  function bfsAny(lim) {
+    const par = new Map([[K(st.pos.q, st.pos.r), null]]), dist = new Map([[K(st.pos.q, st.pos.r), 0]]), order = [[st.pos.q, st.pos.r]];
+    for (let i = 0; i < order.length; i++) { const [q, r] = order[i], k = K(q, r), d = dist.get(k); if (d >= lim) continue;
+      for (const [dq, dr] of DIRS) { const nq = q + dq, nr = r + dr, nk2 = K(nq, nr); if (dist.has(nk2) || !passableOf(w, nq, nr)) continue; dist.set(nk2, d + 1); par.set(nk2, k); order.push([nq, nr]); } }
+    return { par, dist, order };
+  }
+  function eventTrip() {
+    if (!P.EVENTS) return;
+    const now = st.t * 60000;
+    for (const ev of eventsAt(w, now)) {
+      if (st.seenEv.has(ev.key) || ev.end - now < (P.EVENT_MIN + 1) * 60000) continue;
+      const B = bfsAny(P.EVENT_MAX_STEPS), d = B.dist.get(K(ev.q, ev.r));
+      if (d == null || st.cash < d * BOT.STEP_PRICE) continue;
+      const sc = typeof GE.eventScale === 'function' ? GE.eventScale(ev.slot) : 1;
+      let theme = 0; for (const [m, n] of Object.entries(GE.themeCells(ev.theme, ev.tier, sc))) theme += n * MATERIALS[m].price * (MATERIALS[m].yield || 1);
+      const gain = P.EVENT_DIG * theme * (1 + ev.bonus) + P.EVENT_PRIZE * sc * chestMoneyMul(ev.tier);
+      if (gain < d * BOT.STEP_PRICE + (P.EVENT_MIN + d * BOT.SEC_PER_HEX / 60) * rate()) continue;   // not worth leaving the home mine
+      st.seenEv.add(ev.key);
+      walkTo(B, K(ev.q, ev.r)); st.cash -= d * BOT.STEP_PRICE; st.earned -= d * BOT.STEP_PRICE; st.steps += d; idle(d * BOT.SEC_PER_HEX / 60);
+      idle(P.EVENT_MIN); st.cash += gain; st.earned += gain; st.events += gain; st.eventN++;
+    }
+  }
+
   // ---- the loop: trip, new mine?, mine for TRIP_MIN minutes
   while (st.t < T_END - 1e-6) {
-    trip(); maybeNewMine();
+    eventTrip(); trip(); maybeNewMine();
     mineFor(Math.min(BOT.TRIP_MIN, T_END - st.t));
     if (opts.trace) { const inc = incomeOf(st.mine, live()); st.log.push(`${st.t.toFixed(0)}m rate ${inc.rate.toFixed(0)} base ${inc.base.toFixed(0)} f ${inc.factor.toFixed(2)} drills ${st.drills} up ${Object.values(st.up).join('/')} claims ${st.claims.length} earned ${st.earned.toFixed(0)} fund ${st.fund.toFixed(0)} br ${w.map.bridges.length}`); }
   }
@@ -302,7 +336,7 @@ export function runSeed(seed, code, opts = {}) {
   const runs = PERSONALITIES.map((p) => runBot(seed, code, { ...opts, bot: { ...p, ...(opts.bot || {}) } }));
   const mean = (f) => { const v = runs.map(f).filter((x) => x != null); return v.length === runs.length ? v.reduce((a, b) => a + b, 0) / v.length : (v.length ? null : null); };
   const avgObj = (k) => Object.fromEntries(Object.keys(runs[0][k] || {}).map((m) => [m, Math.round(mean((r) => r[k][m]))]));
-  const out = { ...runs[0], money: avgObj('money'), cash: avgObj('cash'), chestsAt: avgObj('chestsAt'), bridgesAt: avgObj('bridgesAt'), exploredAt: avgObj('exploredAt'), rateAt: avgObj('rateAt') };
+  const out = { ...runs[0], money: avgObj('money'), cash: avgObj('cash'), chestsAt: avgObj('chestsAt'), vaultsAt: avgObj('vaultsAt'), eventsAt: avgObj('eventsAt'), eventNAt: avgObj('eventNAt'), bridgesAt: avgObj('bridgesAt'), exploredAt: avgObj('exploredAt'), rateAt: avgObj('rateAt') };
   for (const k of ['firstBridge', 'firstRare', 'affordable', 'firstBiome']) { const v = runs.map((r) => r[k]); out[k] = v.some((x) => x == null) ? null : +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1); }
   for (const k of ['bridges', 'drills', 'claims', 'rate']) out[k] = Math.round(mean((r) => r[k]));
   out.rareBy2Bridges = code === 2 ? runs.filter((r) => r.rareBy2Bridges).length * 2 > runs.length : null;
@@ -352,7 +386,11 @@ if (import.meta.url === 'file://' + process.argv[1]) {
     console.table({
       'money 1 h ($)': { ...m60, ...ratio(m60) },
       'money 3 h ($)': { ...m180, ...ratio(m180) },
-      'chest money 1 h ($)': summary(res.map((r) => r.chestsAt[60])),
+      'chest money 1 h ($)': summary(res.map((r) => r.chestsAt[60])), '  of it vaults 1 h ($)': summary(res.map((r) => r.vaultsAt[60])),
+      'chest share of money 30 min (%)': summary(res.map((r) => Math.round(100 * r.chestsAt[30] / Math.max(1, r.money[30])))), 'chest share of money 1 h (%)': summary(res.map((r) => Math.round(100 * r.chestsAt[60] / Math.max(1, r.money[60])))),
+      'event money 1 h ($)': summary(res.map((r) => r.eventsAt[60])), 'events played by 1 h': summary(res.map((r) => r.eventNAt[60])), 'event money 3 h ($)': summary(res.map((r) => r.eventsAt[180])),
+      'event share of money 1 h (%)': summary(res.map((r) => Math.round(100 * r.eventsAt[60] / Math.max(1, r.money[60])))),
+      'mine money 1 h ($)': summary(res.map((r) => r.money[60] - r.chestsAt[60] - r.eventsAt[60])),
       'income at 30 min ($/min)': summary(res.map((r) => r.rateAt[30])), 'income at 1 h ($/min)': summary(res.map((r) => r.rateAt[60])), 'income at 3 h ($/min)': summary(res.map((r) => r.rateAt[180])),
       'explored hexes at 2 h': summary(res.map((r) => r.exploredAt[120])),
       'first Harvinainen claim (min)': summary(res.map((r) => r.firstRare)), 'first biome site claim (min)': summary(res.map((r) => r.firstBiome)),

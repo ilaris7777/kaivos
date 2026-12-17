@@ -6,6 +6,7 @@ import { effLevel } from '../../shop/data/upgrades.js';
 import { linesOf } from './runtime6.js';
 import { MECHANICS } from '../../map/data/quality.js';
 import { perkValue } from '../../shop/data/perks.js';
+import { FILLER } from '../../shop/model/market.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 let lastFullToast = -1e9;
@@ -56,6 +57,24 @@ export const pouchUsed = (state) => Math.max(0, weight(state) - capacity(state))
 export function toastFull() {
   const now = clock();
   if (now - lastFullToast >= 3000) { lastFullToast = now; bus.emit('toast', { key: 'mine.backpackFull' }); }
+}
+
+/** Pudota (0.42 QoL): drop up to `n` (default: the whole stack) of backpack item `key` on the spot; it is gone (no pile in the mine). Returns the amount dropped. */
+export function dropItem(state, key, n = Infinity) {
+  key = String(key);
+  const have = Number(state.backpack.items[key]) || 0, d = Math.max(0, Math.min(have, Number(n) >= 0 ? Number(n) : 0));
+  if (!(d > 0)) return 0;
+  const left = Math.round((have - d) * 1000) / 1000;
+  if (left <= 1e-6) delete state.backpack.items[key]; else state.backpack.items[key] = left;
+  return d;
+}
+/** A drop worth asking twice about: the stack is worth at least DROP_CONFIRM_VALUE $ at its base price and is not host-rock filler (granite, limestone, soil ... drop at once). */
+export const DROP_CONFIRM_VALUE = 50;
+export function dropNeedsConfirm(key, amount) {
+  const id = Number(key);
+  if (Number.isInteger(id) && FILLER.has(id)) return false;
+  const price = Number.isInteger(id) ? ((MATERIALS[id] && MATERIALS[id].price) || 0) : ((ITEMS[key] && ITEMS[key].price) || 0);
+  return amount * price >= DROP_CONFIRM_VALUE;
 }
 
 /** Add up to `amount` of item `key`; returns the amount actually added (partial when nearly full). Toasts when it did not all fit. */

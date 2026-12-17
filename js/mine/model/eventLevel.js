@@ -14,6 +14,7 @@ import { distance } from '../../map/model/hex.js';
 import { MAT_INDEX } from '../data/materials.js';
 import { openChest, nearChest } from './treasure.js';
 import { chestTier } from '../../map/model/quality.js';
+import { eventScale } from './genEvent.js';
 import * as E from '../../shop/model/economy.js';
 import * as M from '../../shop/model/market.js';
 import { freeWeight, stackWeight } from './backpack.js';
@@ -42,7 +43,9 @@ export function canEnterEvent(state, q, r) {
   return { ok: true, ev };
 }
 /** The generator arguments of an event's level. */
-export const eventLevelArgs = (ev) => ({ kind: EVENT_LEVEL_KIND, seed: ev.seed, theme: ev.theme, tier: ev.tier });
+export const eventLevelArgs = (ev) => ({ kind: EVENT_LEVEL_KIND, seed: ev.seed, theme: ev.theme, tier: ev.tier, scale: eventScale(ev.slot) });
+/** The slot of an event key 'slot.j'. */
+export const slotOfKey = (k) => Math.max(0, parseInt(String(k), 10) || 0);
 
 /** Record the visit (one per event) and open the level scene state. Call once the level mine is built. Returns the record. */
 export function beginEvent(state, ev) {
@@ -74,7 +77,7 @@ export function openEventPrize(state, mine) {
   if (!lv || lv.kind !== EVENT_LEVEL_KIND || !mine || mine.kind !== EVENT_LEVEL_KIND) return { ok: false, reason: 'none' };
   const rec = eventRecord(state, lv.key);
   if (!rec) return { ok: false, reason: 'none' };
-  return openChest(state, { kind: 'event', seed: lv.seed, dist: distance({ q: lv.q, r: lv.r }, { q: 0, r: 0 }), tier: chestTier('event', state.seed, lv.tier),
+  return openChest(state, { kind: 'event', seed: lv.seed, dist: distance({ q: lv.q, r: lv.r }, { q: 0, r: 0 }), tier: chestTier('event', state.seed, lv.tier), scale: eventScale(slotOfKey(lv.key)),
     isOpened: () => !!rec.prize, markOpened: () => { rec.prize = true; if (mine.vault) mine.vault.opened = true; } });
 }
 

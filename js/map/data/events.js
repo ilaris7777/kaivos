@@ -14,7 +14,16 @@ export const EVENT = {
   UP_CHANCE: 0.1,                 // 10 % of events are one tier higher (at most Legendaarinen) with the bigger shop bonus
   BONUS: 0.5, BONUS_UP: 0.75,     // the event shop pays the theme minerals at market price x (1 + bonus)
   KEEP_SLOTS: 3,                  // map.events keeps the records of the last 3 slots (older ones can never be active again)
+  // Tasapainotus 0.42: the events of the first 3 slots (first hour of play) are smaller (theme minerals in the level and the prize money x RAMP[slot]; slot 3+ = x1). Play time is the progress
+  // proxy (pure per seed and slot, so every client agrees). Before: an event-chasing player got 61 % (continent) / 86 % (islands) of the first hour's money from
+  // events (tools/econ-bot.mjs, 30 seeds): one event paid ~6.6 k$ = 25-60 min of early income for 6 min of play. See docs/tasapaino-0.42.md.
+  RAMP: [0.25, 0.4, 0.6],
 };
+/** The size of the events of a time slot (EVENT.RAMP): theme value and prize money multiplier, 1 from slot RAMP.length on. */
+export function eventScale(slot) {
+  const R = EVENT.RAMP || [], s = Math.max(0, Math.floor(Number(slot) || 0));
+  return s < R.length ? R[s] : 1;
+}
 
 // The event kinds. tier = quality tier (decision 4b): gold rush Epätavallinen, glacier melt and crystal cave Harvinainen, meteor shower Eeppinen.
 // mats: theme minerals boosted in the level, share = part of the level's theme value; buy: the minerals the event shop buys at the bonus (filler is never bought).

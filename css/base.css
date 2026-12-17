@@ -70,6 +70,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 html.reduced *, html.reduced *::before, html.reduced *::after { animation: none !important; transition: none !important; }
 
+.items li .drop { flex: none; align-self: center; } .items li .drop:not(.pink) { background: rgba(0,0,0,.28); border-color: rgba(0,0,0,.28); } .items li:has(.drop) .nm { flex: 1; } .items li:has(.drop) { align-items: center; }
 /* inventory: tools & hotbar drag and drop */
 .dnd-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 10px; background: rgba(0,0,0,.18); }
 .dnd-bar { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; margin: 8px 0 12px; }

@@ -158,7 +158,7 @@ test('canEnterEvent: on the hex, running, not visited, a minute left; one visit 
   assert.deepEqual(st.level, { kind: 'event', q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed, dug: {} });
   endEvent(st);
   assert.equal(st.level, null); assert.equal(canEnterEvent(st, ev.q, ev.r).reason, 'visited');
-  assert.deepEqual(eventLevelArgs(ev), { kind: 'event', seed: ev.seed, theme: ev.theme, tier: ev.tier });
+  assert.deepEqual(eventLevelArgs(ev), { kind: 'event', seed: ev.seed, theme: ev.theme, tier: ev.tier, scale: EVENT.RAMP[ev.slot] ?? 1 });   // 0.42: the early-slot ramp
 });
 
 test('a save inside an event loads on the map at that hex with the home mine intact; the home delta is never overwritten (saveTarget)', async () => {

@@ -27,7 +27,7 @@ export const CHAMBER = {
 // Treasure loot (model/treasure.js): money range in $ (the chamber scales with mine depth / 50), gem units, relic chance of the abandoned mine (chunk 7).
 export const TREASURE = {
   chamber: { money: [1500, 4000], depthRef: 50, gems: [1, 2] },
-  abandoned: { money: [2000, 6000], distRef: 12, gems: [1, 3], relic: 0.25 },
+  abandoned: { money: [1200, 3600], distRef: 12, gems: [1, 3], relic: 0.25 },   // 0.42 balance: was 2000-6000 (vaults alone were ~36 % of a continent player's first-hour money, tools/econ-bot.mjs; docs/tasapaino-0.42.md)
   event: { money: [1000, 2000], gems: [1, 2] },              // the event prize (chunk 11): no depth / distance scale; the event's tier multiplies the money (x1.25 .. x2.2) and adds gems
   fallbackGem: 'garnet',                       // when no Rare / Epic gem is unlocked or seen yet
 };

@@ -29,7 +29,7 @@ import { activeEvents, eventAt, timeLeft, eventRecord, pinEvents } from '../mode
 import { canEnterEvent } from '../../mine/model/eventLevel.js';
 import { canEnterHoard } from '../../mine/model/hoard.js';
 import { hoardTier, hoardRecord, isHoardUsed } from '../model/hoardMap.js';
-import { EVENT_KINDS } from '../data/events.js';
+import { EVENT_KINDS, eventScale } from '../data/events.js';
 import { qualityAt, claimTier, claimAffixes, affixesAt, activeDeposits } from '../model/quality.js';
 import { QUALITY_COLOR, hoardOf } from '../data/quality.js';
 import { qualityShown, qualityPending, tierLabel, tierName, depositName, affixLine, drawTierFrame, drawTierPips } from './qualityUi.js';
@@ -439,6 +439,7 @@ export function openMap(root, ctx) {
       card.appendChild(ln);
       card.appendChild(el('div', '', t('map.event.card.mats', { list: K.mats.map((m) => matName(MATERIALS.findIndex((x) => x.id === m.id))).join(', '), p: Math.round(evHere.bonus * 100) })));
       card.appendChild(el('div', '', t('map.event.card.left', { t: mmssMs(timeLeft(state, evHere)) })));
+      if (eventScale(evHere.slot) < 1) card.appendChild(el('div', 'note', t('map.event.card.small', { p: Math.round(eventScale(evHere.slot) * 100) })));
       if (rec) card.appendChild(el('div', 'note', t(rec.prize ? 'map.event.card.doneprize' : 'map.event.card.done')));
       else {
         const ce = canEnterEvent(state, p.q, p.r);

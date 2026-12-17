@@ -24,7 +24,7 @@ import { lootGems } from '../js/mine/model/treasure.js';
 import { bus } from '../js/shared/bus.js';
 import { t } from '../js/shared/i18n.js';
 
-const SNAP0 = { money: 5350, gems: [{ mat: 15, n: 2 }], relic: null }, SNAP2 = { money: 5000, gems: [{ mat: 15, n: 1 }], relic: 'twinBeacon' };   // recorded from the pre-quality formula
+const SNAP0 = { money: 5350, gems: [{ mat: 15, n: 2 }], relic: null }, SNAP2 = { money: 3000, gems: [{ mat: 15, n: 1 }], relic: 'twinBeacon' };   // recorded from the pre-quality formula; money 5000 -> 3000 by the 0.42 vault band 2000-6000 -> 1200-3600 (same draws)
 const SEEDS = [12345, 5, 7, 99, 777, 4242];
 const HOME = { q: 0, r: 0 };
 const cacheHexes = (seed, R = 40) => within(0, 0, R).filter((h) => (hexAtFull(seed, h.q, h.r).disc || {}).type === 'cache');

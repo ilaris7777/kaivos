@@ -156,7 +156,7 @@ test('loot is deterministic per seed, scales with depth, and picks an unlocked o
   s.museum.seen.push(MAT_INDEX.diamond, MAT_INDEX.topaz); assert.ok(lootGems(s).includes(MAT_INDEX.topaz)); assert.ok(!lootGems(s).includes(MAT_INDEX.diamond), 'Legendary never');
   assert.ok(!lootGems(s).includes(ANC));
   // the abandoned mine (chunk 7) shares the model: more gems, and a relic the player does not own
-  let relics = 0; for (let seed = 1; seed < 200; seed++) { const l = lootFor(s, { kind: 'abandoned', seed, dist: 12 }); if (l.relic) relics++; assert.ok(l.gems[0].n >= 1 && l.gems[0].n <= 3 && l.money >= 2000 && l.money <= 6000); }
+  let relics = 0; for (let seed = 1; seed < 200; seed++) { const l = lootFor(s, { kind: 'abandoned', seed, dist: 12 }); if (l.relic) relics++; assert.ok(l.gems[0].n >= 1 && l.gems[0].n <= 3 && l.money >= TREASURE.abandoned.money[0] && l.money <= TREASURE.abandoned.money[1]); }
   assert.ok(relics > 20 && relics < 80, 'about 25 %: ' + relics);
   s.player.relics = ['lightPack', 'cheapLadder', 'climber', 'twinBeacon']; assert.equal(lootFor(s, { kind: 'abandoned', seed: 3 }).relic, null);
 });

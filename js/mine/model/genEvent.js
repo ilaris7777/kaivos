@@ -1,34 +1,36 @@
 // Event level generator (phase 5, chunk 11). Pure and seeded; runs on top of generate() (generator v5, pinned here, so no home mine changes) like the abandoned mine:
 // a flat surface with a small event shop, the base rock of the event's host biome (glacier melt paints a snow cap and glacier ice over it), the theme minerals as
-// extra blobs (rarer = deeper) and one prize chest in a small granite-walled room near the floor. Frozen per EVENT_GEN_VERSION: the same (seed, theme, tier) always
+// extra blobs (rarer = deeper) and one prize chest in a small granite-walled room near the floor. Frozen per EVENT_GEN_VERSION: the same (seed, theme, tier, scale) always
 // gives the same level. No storage chest, museum, beacons, elevator or trees exist in the result.
 import { generate, heightFor, SURFACE_ROW, BEDROCK_ROWS, SHOP_W } from './gen.js';
 import { settle } from './genAbandoned.js';
 import { MATERIALS, MAT_INDEX } from '../data/materials.js';
 import { CHAMBER } from '../data/features.js';
 import { EVENT_LEVEL, EVENT_GEN_VERSION } from '../data/eventLevel.js';
-import { EVENT_KINDS } from '../../map/data/events.js';
+import { EVENT_KINDS, eventScale } from '../../map/data/events.js';
 import { mulberry32, noise2 } from '../../shared/rng.js';
 
 export { EVENT_GEN_VERSION };
 const T = SURFACE_ROW;
 const GRANITE = MAT_INDEX.granite, BEDROCK = MAT_INDEX.bedrock;
 
-/** The planned cells of each theme mineral for a theme and tier: { [matIndex]: cells } (value x share / (price x yield), at least 1). */
-export function themeCells(theme, tier) {
-  const K = EVENT_KINDS[theme] || EVENT_KINDS.goldRush, V = EVENT_LEVEL.VALUE[Math.max(0, Math.min(EVENT_LEVEL.VALUE.length - 1, tier | 0))] || 0, out = {};
+export { eventScale };   // map/data/events.js (EVENT.RAMP, 0.42 balance)
+const cleanScale = (x) => (Number.isFinite(x) && x > 0 ? Math.min(1, x) : 1);
+/** The planned cells of each theme mineral for a theme, tier and scale: { [matIndex]: cells } (value x scale x share / (price x yield), at least 1). */
+export function themeCells(theme, tier, scale = 1) {
+  const K = EVENT_KINDS[theme] || EVENT_KINDS.goldRush, V = (EVENT_LEVEL.VALUE[Math.max(0, Math.min(EVENT_LEVEL.VALUE.length - 1, tier | 0))] || 0) * cleanScale(scale), out = {};
   for (const m of K.mats) { const i = MAT_INDEX[m.id], d = MATERIALS[i]; out[i] = Math.max(1, Math.round(V * m.share / (d.price * d.yield))); }
   return out;
 }
 
 /**
- * generateEvent({ seed, theme, tier }) -> the generate() field plus { kind: 'event', event, vault, entrance }.
+ * generateEvent({ seed, theme, tier, scale = 1 }) -> the generate() field plus { kind: 'event', event, vault, entrance }.
  *   event    { version, theme, tier, cells: { [mat]: placed cells }, blobs: [{ mat, x, y, n }] } for tests and the debug tools
  *   vault    { chest: {x0,x1,y0,y1}, room: {x0,x1,y0,y1}, tier } the prize chest (its footprint and the floor strip under it are protected)
  *   entrance { x, y } where the player lands (beside the shop)
  */
-export function generateEvent({ seed = 1, theme = 'goldRush', tier } = {}) {
-  seed = seed >>> 0;
+export function generateEvent({ seed = 1, theme = 'goldRush', tier, scale = 1 } = {}) {
+  seed = seed >>> 0; scale = cleanScale(scale);
   const K = EVENT_KINDS[theme] || EVENT_KINDS.goldRush;
   tier = Number.isFinite(tier) && tier > 0 ? Math.floor(tier) : K.tier;
   const w = EVENT_LEVEL.W, h = heightFor(EVENT_LEVEL.DEPTH_M), floor = h - BEDROCK_ROWS;
@@ -83,7 +85,7 @@ export function generateEvent({ seed = 1, theme = 'goldRush', tier } = {}) {
 
   // --- theme blobs: each mineral's planned cells in blobs of about BLOB_CELLS, grown cell by cell through host rock (rarer minerals sit deeper).
   // Crystal cave: a blob centre prefers a spot next to cave air (crystals line the caves).
-  const plan = themeCells(theme, tier), placed = {}, blobs = [];
+  const plan = themeCells(theme, tier, scale), placed = {}, blobs = [];
   const host = (x, y) => { if (x < 3 || x >= w - 3 || y <= T + 1 || y >= floor || inShell(x, y)) return false; const i = y * w + x; return !prot[i] && rockLike(mat[i]); };
   const nearAir = (x, y) => { for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const yy = y + dy, xx = x + dx; if (yy > T && yy < floor && xx > 2 && xx < w - 3 && !mat[yy * w + xx]) return true; } return false; };
   for (const m of K.mats) {
@@ -117,6 +119,6 @@ export function generateEvent({ seed = 1, theme = 'goldRush', tier } = {}) {
   }
   settle(mat, den, build, prot, w, h);                       // the first sand tick must be quiet (snow, gravel and sand of the host rock)
 
-  const event = { version: EVENT_GEN_VERSION, theme: K.id, tier, cells: placed, plan, blobs, depthM: EVENT_LEVEL.DEPTH_M };
+  const event = { version: EVENT_GEN_VERSION, theme: K.id, tier, scale, cells: placed, plan, blobs, depthM: EVENT_LEVEL.DEPTH_M };
   return { w, h, mat, den, build, prot, surface, trees: [], shop, chest: null, biome: f.biome, treasure: null, kind: 'event', event, vault, entrance };
 }
