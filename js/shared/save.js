@@ -3,7 +3,7 @@ import { SAVE_VERSION } from './state.js';
 import { migrate } from './migrate.js';
 import { createDefaultBackend } from './storage.js';
 import { createSlots, slotKey, bakKey, metaFromState } from './slots.js';
-import { MP_KIND, partyToSave, readMpExtras } from './mpWorld.js';
+import { MP_KIND, partyToSave, readMpExtras, cleanLobby } from './mpWorld.js';
 
 const V17 = 'save.v17';   // V17: one-time copy of the raw pre-v18 save (rollback safety); written only if absent, never deleted by the game (clear() leaves it)
 
@@ -37,7 +37,7 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
       if (!slot) return Promise.reject(new Error('no active slot'));
       const id = slot, stateJson = JSON.stringify(state), meta = slots ? metaFromState(state) : null;   // snapshot (state, delta, meta, party) before any await
       const fresh = !!(opts && opts.fresh), delta = mine ? getDelta(mine) : (fresh ? { chunks: {} } : null);   // fresh = explicit empty delta
-      const mp = opts && opts.mp, mpJson = mp ? '"kind":"' + MP_KIND + '","party":' + JSON.stringify(partyToSave(mp.party)) + ',"cash":' + JSON.stringify(Array.isArray(mp.cash) ? mp.cash : []) + ',' : '';
+      const mp = opts && opts.mp, mpJson = mp ? '"kind":"' + MP_KIND + '","party":' + JSON.stringify(partyToSave(mp.party)) + ',"cash":' + JSON.stringify(Array.isArray(mp.cash) ? mp.cash : []) + ',"lobby":' + JSON.stringify(cleanLobby(mp.lobby)) + ',' : '';
       const p = chain.then(() => doSave(id, stateJson, delta, fresh, mpJson)).then(async (bytes) => {
         if (slots) { try { await slots.touchMeta(id, null, bytes, meta); } catch (e) { /* the save itself is safe; the card refreshes with the next save */ } }
         return undefined;
@@ -56,7 +56,7 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
           if ((saved.v | 0) < 18 && await isLegacySlot(slot)) { try { if (!(await storage.get(V17))) await storage.set(V17, raw); } catch (e) { /* the copy is a bonus: loading goes on */ } }   // the v18 save will overwrite 'save' and 'save.bak'
           const kind = saved.kind === MP_KIND ? MP_KIND : 'sp', rawState = kind === MP_KIND ? JSON.stringify(saved.state) : null;   // the guest slices are validated against the unmigrated state
           const state = migrate(saved), extras = kind === MP_KIND ? readMpExtras(saved, rawState) : null;
-          return { state, mineDelta: saved.mineDelta || null, kind, ...(extras ? { party: extras.party, cash: extras.cash } : {}) };
+          return { state, mineDelta: saved.mineDelta || null, kind, ...(extras ? { party: extras.party, cash: extras.cash, lobby: extras.lobby } : {}) };
         } catch (e) { /* try backup */ }
       }
       return null;

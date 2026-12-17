@@ -138,6 +138,24 @@ html.reduced .lvl-cue.pop { animation: none; }
 .net-panel li { padding: 1px 0 1px 6px; overflow-wrap: anywhere; }
 .net-panel .net-head, .net-panel .net-sub { margin: 2px 0; }
 .net-panel .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.net-panel { max-height: calc(100vh - 200px); overflow-y: auto; width: min(320px, calc(100% - 16px)); }
+.net-panel .net-top { display: flex; align-items: center; gap: 8px; }
+.net-panel .net-top h3 { margin: 0; }
+.net-panel .net-top .net-head { flex: 1; }
+.net-panel .net-fold { min-height: 32px; min-width: 32px; padding: 2px 8px; }
+.net-panel .net-online, .net-panel .net-lock { border-bottom: 1px solid rgba(255, 255, 255, .15); padding-bottom: 6px; margin-bottom: 6px; }
+.net-panel .net-status { margin: 2px 0 4px; }
+.net-panel .net-status.net-bad { color: #ff9a8a; }
+.net-panel .net-code { font: 700 22px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 3px; color: #ffd75e; user-select: all; }
+.net-panel .net-coderow { align-items: center; }
+.net-panel .net-linkin, .net-panel .net-pw { flex: 1; min-width: 0; font-size: 13px; padding: 4px 6px; }
+.net-panel .net-pwform .net-pw { flex: 1 1 100%; min-height: 32px; }
+.net-panel .net-note { font-size: 12px; margin: 4px 0; }
+.net-panel .net-who { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.net-panel .net-kick { min-height: 28px; padding: 2px 8px; font-size: 12px; }
+.net-panel .net-maxrow { align-items: center; }
+.net-panel .net-link { margin: 2px 0; }
+.net-panel [hidden] { display: none !important; }
 .net-where { margin: 2px 0; }
 .net-notice { position: fixed; top: calc(var(--sat, 0px) + 56px); left: 50%; transform: translateX(-50%); z-index: 30; pointer-events: none; padding: 8px 16px; border-radius: 10px; background: rgba(20, 24, 36, .92); color: #ffd75e; font-weight: 700; font-size: 18px; box-shadow: 0 2px 10px rgba(0, 0, 0, .4); font-variant-numeric: tabular-nums; }
 .net-notice[hidden] { display: none; }

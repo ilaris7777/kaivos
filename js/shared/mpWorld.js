@@ -6,10 +6,15 @@
 //    sends in hello). The name is display only. A slice holds the per-player keys of state.player (hotbar, sel, upgrades, owned, gadgets, steps)
 //    and the backpack; the team-wide keys (beacons, relics, gear, elevator: party.js SHARED_PLAYER_KEYS) are never saved in a slice.
 //  - cash: the team cash log (shared/cashLog.js), the last 100 purchases.
+//  - lobby (optional, since the network step; no SAVE_VERSION bump: a blob without it is a world with no password, 4 players, offline):
+//    { code: the game code ('ABC234', reused while free), lock: { salt, key, it } | null (net/crypto.js: the PBKDF2-derived key, never the password),
+//      max: 2..4 players with the host, online: true when the world was last hosted on the internet (hosting it again opens it online at once) }.
 // Single-player slots never carry these fields, and an mp slot is never opened as a single-player game (main.js): the two never mix.
 import { migrate } from './migrate.js';
 import { SHARED_PLAYER_KEYS } from './party.js';
 import { sanitizeCashLog } from './cashLog.js';
+import { cleanLock } from '../net/crypto.js';
+import { normalizeCode } from '../net/gameCode.js';
 
 export const MP_KIND = 'mp';
 export const PARTY_MAX = 32;                              // guests remembered per world (a key beyond this is not saved: the oldest stay)
@@ -79,10 +84,17 @@ export function sanitizeParty(raw, rawState, v) {
   return out;
 }
 
-/** The mp extras of a parsed blob: { party: Map, cash: [] } (empty for a single-player blob). rawState as for sanitizeParty. */
+/** A world's lobby settings, cleaned (anything malformed falls back to the default: no code yet, no password, 4 players, offline). */
+export function cleanLobby(o) {
+  const src = isObj(o) ? o : {};
+  const max = Number.isInteger(src.max) && src.max >= 2 && src.max <= 4 ? src.max : 4;
+  return { code: normalizeCode(src.code), lock: cleanLock(src.lock), max, online: src.online === true };
+}
+
+/** The mp extras of a parsed blob: { party: Map, cash: [], lobby } (empty for a single-player blob). rawState as for sanitizeParty. */
 export function readMpExtras(saved, rawState) {
-  if (!saved || saved.kind !== MP_KIND) return { party: new Map(), cash: [] };
-  return { party: sanitizeParty(saved.party, rawState, saved.v | 0 || 1), cash: sanitizeCashLog(saved.cash) };
+  if (!saved || saved.kind !== MP_KIND) return { party: new Map(), cash: [], lobby: cleanLobby(null) };
+  return { party: sanitizeParty(saved.party, rawState, saved.v | 0 || 1), cash: sanitizeCashLog(saved.cash), lobby: cleanLobby(saved.lobby) };
 }
 
 /** A single-player blob (string) -> the blob of a NEW multiplayer world: the same state and mine, kind 'mp', nobody in the party yet, an empty cash log. */

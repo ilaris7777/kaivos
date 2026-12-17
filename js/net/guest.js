@@ -24,6 +24,7 @@ import { SHARED_PLAYER_KEYS } from '../shared/party.js';
 import { enableCashLog, cashLog, sanitizeCashLog } from '../shared/cashLog.js';
 import { cleanGuestKey, newGuestKey } from '../shared/mpWorld.js';
 import { bus } from '../shared/bus.js';
+import { deriveKey, makeProof, cleanLock, hasSubtle } from './crypto.js';
 import {
   VERSIONS, FRAME_EVERY, INPUT_REDUNDANCY, HOST_TIMEOUT_MS, HOST_MSG,
   cleanInput, packInput, cleanName, int, str, decodeChunk, writeChunk, decodeCells, markChunk, unpackBody,
@@ -39,7 +40,10 @@ const BAD_KEYS = new Set(['player', 'backpack', 'settings', 'scene', 'stats', '_
  * opts: transport, name, key (this browser's stable guest key, shared/mpWorld.js guestKeyFrom: the host gives a returning key its backpack and tools back;
  * default a fresh random key = a new player), settings (the guest's own device settings, kept local), now() (ms), versions (tests), build(args) -> Promise<mine>
  * (default createMine), onEvent(type, data): 'ready' (first world), 'reset' (a new mine / level: swap the renderer), 'refused' { reason, field },
- * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' }, 'toast' { key, vars }, 'ping' { by, q, r }, 'notice' { kind, left } (a host-only flow's countdown; left -1 = cancelled).
+ * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' }, 'toast' { key, vars }, 'ping' { by, q, r }, 'notice' { kind, left } (a host-only flow's countdown; left -1 = cancelled),
+ * 'auth' (the host asked for the password; the key is being derived).
+ * password: the world's password when the host has set one (the host's 'auth' challenge is answered with HMAC(K, nonce ‖ key), K = PBKDF2 of it;
+ * no password -> 'refused' { reason: 'needPassword' }). deriveKey(password, salt, it): tests can pass a cheaper stand-in.
  */
 export function createGuest(opts) {
   const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
@@ -53,6 +57,8 @@ export function createGuest(opts) {
   const stats = { snaps: 0, eases: 0, maxErr: 0, frames: 0, bad: 0, asked: 0 };
   const offs = [];
   const send = (m) => { try { if (hostId) tr.send(hostId, m); } catch (e) { console.error(e); } };
+  const derive = opts.deriveKey || deriveKey;
+  let authMsg = null, authBusy = false, keyCache = null;   // the hello carrying our proof (re-sent like hello); the derived K by salt
 
   // ---- world (re)build from a welcome
   async function onWelcome(from, w) {
@@ -240,13 +246,32 @@ export function createGuest(opts) {
   }
 
   // ---- messages
-  const hello = () => ({ t: 'hello', v: versions, name, key });
+  const hello = () => authMsg || { t: 'hello', v: versions, name, key };
+  function refuse(r, extra = {}) { if (status !== 'connecting') return; status = 'refused'; reason = r; emit('refused', { reason: r, ...extra }); }
+  async function onAuth(from, m) {
+    if (status !== 'connecting' || authBusy) return;
+    const pub = cleanLock(m, false);
+    if (!pub || typeof m.n !== 'string' || m.n.length !== 22) { refuse('badAuth'); return; }   // a challenge we would not answer (too few / too many iterations, junk)
+    if (!opts.password) { refuse('needPassword'); return; }
+    if (!opts.deriveKey && !hasSubtle()) { refuse('insecure'); return; }   // no WebCrypto on a plain-http page
+    hostId = from; authBusy = true;
+    emit('auth', {});
+    try {
+      const ck = pub.salt + ':' + pub.it;
+      if (!keyCache || keyCache.ck !== ck) keyCache = { ck, k: await derive(opts.password, pub.salt, pub.it) };
+      if (status !== 'connecting') return;
+      authMsg = { t: 'hello', v: versions, name, key, n: m.n, proof: await makeProof(keyCache.k, m.n, key) };
+      helloAt = now(); send(authMsg);
+    } catch (e) { console.error(e); refuse('badAuth'); }
+    finally { authBusy = false; }
+  }
   offs.push(tr.onMessage((from, m) => {
     if (!m || !HOST_MSG.has(m.t)) return;
     if (hostId && from !== hostId) return;          // only the host we joined speaks for the world
     try {
       if (m.t === 'welcome') { if (status === 'left' || status === 'refused') return; onWelcome(from, m); return; }
-      if (m.t === 'refuse') { if (status === 'connecting') { status = 'refused'; reason = str(m.reason, 16) || 'closed'; emit('refused', { reason, field: str(m.field, 8) }); } return; }
+      if (m.t === 'refuse') { refuse(str(m.reason, 16) || 'closed', { field: str(m.field, 8), max: int(m.max, 2, 4, null) }); return; }
+      if (m.t === 'auth') { onAuth(from, m); return; }
       if (!hostId || status !== 'ready') return;
       heard = now();
       if (m.t === 'f') onFrame(m);
@@ -317,7 +342,7 @@ export function createGuest(opts) {
     step(input, dt = 1 / 60) {
       const t = now();
       if (status === 'connecting') {
-        if (t - helloAt >= 1000) { helloAt = t; try { tr.send(hostId || '*', hello()); } catch (e) { console.error(e); } }
+        if (!authBusy && t - helloAt >= 1000) { helloAt = t; try { tr.send(hostId || '*', hello()); } catch (e) { console.error(e); } }
         return;
       }
       if (status !== 'ready') return;

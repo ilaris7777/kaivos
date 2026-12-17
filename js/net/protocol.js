@@ -10,6 +10,9 @@ export const PROTO = 1;                 // wire format version (bump on any inco
 export const APP_VERSION = '0.43';      // the release; joining needs the same app, save and generator versions
 export const VERSIONS = Object.freeze({ proto: PROTO, app: APP_VERSION, save: SAVE_VERSION, gen: GEN_VERSION });
 export const MAX_PLAYERS = 4;           // host included
+export const MIN_PLAYERS = 2;           // the smallest player cap a host can set
+export const AUTH_PER_MIN = 5;          // password proofs checked per peer a minute (more -> refuse 'tooMany')
+export const AUTH_ALL_PER_MIN = 30;     // ... and from all peers together (a P2P guest can make up new peer ids)
 export const TICK_HZ = 60, FRAME_EVERY = 4;   // frames at 15 Hz
 export const KV_EVERY = 30;             // shared-state versions checked every 0.5 s
 export const FOG_EVERY = 60;            // the fog mask every 1 s
@@ -22,12 +25,12 @@ export const HOST_TIMEOUT_MS = 10000;   // a guest whose host is silent this lon
 export const RATE = Object.freeze({ msgPerS: 60, msgBurst: 120, actPerS: 6, actBurst: 12, floodKick: 600 });
 
 /** Host -> guest: hello reply 'welcome' | 'refuse', 'f' (frame), 'kv' (one shared key), 'me' (the guest's own slice), 'ck' (full chunks), 'res' (action result),
- *  'toast', 'ping' (a hex ping), 'note' (a host-only flow's countdown: k kind, s seconds left, -1 = cancelled), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
-export const HOST_MSG = new Set(['welcome', 'refuse', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'note', 'reset', 'bye', 'kick']);
+ *  'auth' (the password challenge: n nonce, salt, it), 'toast', 'ping' (a hex ping), 'note' (a host-only flow's countdown: k kind, s seconds left, -1 = cancelled), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
+export const HOST_MSG = new Set(['welcome', 'refuse', 'auth', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'note', 'reset', 'bye', 'kick']);
 export const GUEST_MSG = new Set(['hello', 'in', 'act', 'bye']);
 
 /** Why a hello was refused (shown as t('net.refuse.' + reason)). */
-export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name', 'key', 'inUse']);
+export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name', 'key', 'inUse', 'password', 'needPassword', 'tooMany', 'badAuth', 'insecure']);
 
 /** Compare a hello's versions with ours: null when they match, else the first mismatching field. */
 export function versionMismatch(v) {

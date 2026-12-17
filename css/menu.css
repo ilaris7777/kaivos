@@ -48,3 +48,4 @@
 .mn-badge.mn-mp { background: #6ee0ff; color: #0d2430; margin-right: 4px; }
 .mn-copy { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 .mn-copy .mn-card-body { flex: 1; }
+.mn-input.mn-code { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 3px; text-transform: uppercase; }

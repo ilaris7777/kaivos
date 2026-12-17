@@ -19,8 +19,9 @@ import { cleanGuestKey } from '../shared/mpWorld.js';
 import { bus } from '../shared/bus.js';
 import { CH } from '../mine/model/sand.js';
 import { runAction } from './actions.js';
+import { cleanLock, newNonce, verifyProof } from './crypto.js';
 import {
-  VERSIONS, MAX_PLAYERS, FRAME_EVERY, KV_EVERY, FOG_EVERY, GUEST_MAX_BYTES, JITTER_MAX, GUEST_TIMEOUT_MS, RATE, EDGE_IN,
+  VERSIONS, MAX_PLAYERS, MIN_PLAYERS, AUTH_PER_MIN, AUTH_ALL_PER_MIN, FRAME_EVERY, KV_EVERY, FOG_EVERY, GUEST_MAX_BYTES, JITTER_MAX, GUEST_TIMEOUT_MS, RATE, EDGE_IN,
   versionMismatch, cleanInput, clampAim, cleanName, int, str, encodeChunk, encodeCells, packBody,
 } from './protocol.js';
 
@@ -62,6 +63,9 @@ function meValue(ctx) {
  * party: Map(guestKey -> { name, player, backpack }), the world's saved guests (M3, shared/mpWorld.js). The host keeps it current: a joining guest whose
  * key is in it gets that slice back (backpack, tools, upgrades), a new key gets a fresh slice and an entry; the entries are the live slices, so saving
  * the map (partyToSave) always writes what the guests have now. Default: an empty map (the world keeps no guests).
+ * lock: { salt, key, it } (js/net/crypto.js makeLock) = the world's password: a new guest must answer the challenge 'auth' { n, salt, it } with
+ * hello { ..., n, proof: HMAC(K, n ‖ key) } before it is admitted (wrong -> refuse 'password'; at most AUTH_PER_MIN tries a minute per peer, AUTH_ALL_PER_MIN
+ * in all -> 'tooMany'). null / missing = no password. maxPlayers: 2..4 with the host (default 4). Both can change while hosting (setLock, setMaxPlayers).
  */
 export function createHost(opts) {
   const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
@@ -75,10 +79,17 @@ export function createHost(opts) {
   let cur = null;                  // { mine, mat, den, build (shadows), ver (chunk versions), due, left (re-sends), sweep, win }
   let lastEl = '', lastCh = '';
   let cd = null;                   // a running countdown { kind, end (tick), left (last whole second sent), fn }
+  let lock = cleanLock(opts.lock), maxPlayers = clampPlayers(opts.maxPlayers);
+  const authed = new Set();        // peers that passed the password check (until they leave)
+  const nonces = new Map();        // peer -> { n, at }: the open challenge (used once)
+  const tries = new Map();         // peer -> [times of proof checks in the last minute]
+  const verifying = new Set();
+  let allTries = [];
   const offs = [];
 
   const reject = (g, reason) => { stats.rejected[reason] = (stats.rejected[reason] || 0) + 1; if (g) emit('reject', { pid: g.pid, reason }); };
   const send = (to, m) => { try { tr.send(to, m); } catch (e) { console.error(e); } };
+  const refuseTo = (peer, m) => { send(peer, { t: 'refuse', ...m }); if (tr.disconnect) tr.disconnect(peer); };   // a real carrier also frees the connection slot
   const roster = () => [[HOST_ID, hostName], ...[...guests.values()].map((g) => [g.pid, g.name])];
 
   // ---- terrain bookkeeping for the current mine
@@ -136,6 +147,9 @@ export function createHost(opts) {
   }
   function freePid() { for (let i = 1; i < 16; i++) { const id = 'g' + i; if (![...guests.values()].some((g) => g.pid === id)) return id; } return null; }
   function welcome(g) {
+    // First the pending changes go out as a frame: afterwards the host's shadow equals the live terrain, so the welcome's delta (live) and its chunk
+    // versions agree. (Without this a cell that changed after the last frame and then changed back to the shadow's value was never sent to the new guest.)
+    if (cur.mine.netDirty && cur.mine.netDirty.some((x) => x)) sendFrame();
     const st = opts.getState(), m = cur.mine;
     refreshKv(true);
     const kvAll = {}; for (const [k, e] of kv) kvAll[k] = { v: e.v, d: JSON.parse(e.json) };
@@ -150,18 +164,45 @@ export function createHost(opts) {
     const b = addPlayer(m, g.pid, localPlayer(m)); b.name = g.name;
     teleportToShop(m, b);
   }
+  // ---- password (crypto.js): a challenge per peer, one proof check per challenge, rate-limited
+  function challenge(peer) {
+    let c = nonces.get(peer);
+    if (!c || now() - c.at > 30000) { c = { n: newNonce(), at: now() }; nonces.set(peer, c); }
+    send(peer, { t: 'auth', n: c.n, salt: lock.salt, it: lock.it });
+  }
+  function checkProof(peer, msg, key) {
+    if (verifying.has(peer)) return;
+    const c = nonces.get(peer);
+    if (!c || msg.n !== c.n || typeof msg.proof !== 'string') { challenge(peer); return; }   // no open challenge for this answer (old, replayed, another peer's): a fresh one
+    const t = now(), mine = (tries.get(peer) || []).filter((x) => t - x < 60000);
+    allTries = allTries.filter((x) => t - x < 60000);
+    if (mine.length >= AUTH_PER_MIN || allTries.length >= AUTH_ALL_PER_MIN) { reject(null, 'tooMany'); refuseTo(peer, { reason: 'tooMany' }); return; }
+    mine.push(t); allTries.push(t); tries.set(peer, mine);
+    if (tries.size > 256) tries.delete(tries.keys().next().value);
+    nonces.delete(peer);                            // used once: the same proof never passes again
+    verifying.add(peer);
+    const k = lock.key;
+    verifyProof(k, c.n, key, msg.proof).then((ok) => {
+      verifying.delete(peer);
+      if (closed) return;
+      if (ok && lock && lock.key === k) { authed.add(peer); join(peer, msg); }
+      else { reject(null, 'password'); refuseTo(peer, { reason: 'password' }); }
+    }, () => { verifying.delete(peer); });
+  }
+
   function join(peer, msg) {
     if (!noticeMine()) return;                      // no mine yet (still loading): the guest says hello again
     const v = versionMismatch(msg.v);
-    if (kicked.has(peer)) { send(peer, { t: 'refuse', reason: 'kicked' }); return; }
-    if (v) { reject(null, 'version'); send(peer, { t: 'refuse', reason: 'version', field: v, host: versions }); return; }
+    if (kicked.has(peer)) { refuseTo(peer, { reason: 'kicked' }); return; }
+    if (v) { reject(null, 'version'); refuseTo(peer, { reason: 'version', field: v, host: versions }); return; }
     let g = guests.get(peer);
     if (!g) {
       const name = cleanName(msg.name), key = cleanGuestKey(msg.key);
-      if (!name) { send(peer, { t: 'refuse', reason: 'name' }); return; }
-      if (!key) { send(peer, { t: 'refuse', reason: 'key' }); return; }
-      if ([...guests.values()].some((x) => x.key === key)) { reject(null, 'inUse'); send(peer, { t: 'refuse', reason: 'inUse' }); return; }   // the same browser in another tab
-      if (guests.size + 1 >= MAX_PLAYERS) { reject(null, 'full'); send(peer, { t: 'refuse', reason: 'full' }); return; }
+      if (!name) { refuseTo(peer, { reason: 'name' }); return; }
+      if (!key) { refuseTo(peer, { reason: 'key' }); return; }
+      if ([...guests.values()].some((x) => x.key === key)) { reject(null, 'inUse'); refuseTo(peer, { reason: 'inUse' }); return; }   // the same browser in another tab
+      if (guests.size + 1 >= maxPlayers) { reject(null, 'full'); refuseTo(peer, { reason: 'full', max: maxPlayers }); return; }
+      if (lock && !authed.has(peer)) { if (msg.proof === undefined) challenge(peer); else checkProof(peer, msg, key); return; }
       const pid = freePid(), st = opts.getState(), saved = party.get(key);
       g = { peer, pid, key, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9 };
       guests.set(peer, g);
@@ -174,6 +215,7 @@ export function createHost(opts) {
     welcome(g);
   }
   function leave(peer, reason) {
+    authed.delete(peer); nonces.delete(peer);
     const g = guests.get(peer);
     if (!g) return;
     guests.delete(peer);
@@ -227,7 +269,7 @@ export function createHost(opts) {
     else if (m.t === 'bye') leave(peer, 'bye');
     else reject(g, 'bad');
   }));
-  offs.push(tr.onPeer((peer, what) => { if (what === 'leave') leave(peer, 'gone'); }));
+  offs.push(tr.onPeer((peer, what) => { if (what === 'leave') { leave(peer, 'gone'); nonces.delete(peer); authed.delete(peer); } }));
   // a guest's own toasts (backpack full, too hard, ...) go to that guest
   offs.push(bus.on('toast', (p) => {
     const a = bus.actor;
@@ -322,7 +364,11 @@ export function createHost(opts) {
     try { tr.close(); } catch (e) { /* gone */ }
   }
   function kick(pid, reason = 'kick') {
-    for (const g of guests.values()) if (g.pid === pid) { send(g.peer, { t: 'kick', reason }); kicked.add(g.peer); leave(g.peer, reason); return true; }
+    for (const g of guests.values()) if (g.pid === pid) {
+      send(g.peer, { t: 'kick', reason }); kicked.add(g.peer); leave(g.peer, reason);
+      if (tr.disconnect) tr.disconnect(g.peer);    // a real carrier also drops the connection (after the kick message went out)
+      return true;
+    }
     return false;
   }
 
@@ -371,5 +417,12 @@ export function createHost(opts) {
     },
     cancelCountdown() { if (cd) { send('*', { t: 'note', k: cd.kind, s: -1 }); emit('countdown', { kind: cd.kind, left: -1 }); cd = null; } },
     get counting() { return cd ? { kind: cd.kind, left: cd.left } : null; },
+    /** The world's password from now on (crypto.js makeLock; null = none). Guests already in stay; new ones need the new password. */
+    setLock(l) { lock = cleanLock(l); nonces.clear(); },
+    get locked() { return !!lock; },
+    /** Players allowed in, host included (2..4). Guests already in stay. */
+    setMaxPlayers(n) { maxPlayers = clampPlayers(n); },
+    get maxPlayers() { return maxPlayers; },
   };
 }
+function clampPlayers(n) { return Number.isInteger(n) ? Math.max(MIN_PLAYERS, Math.min(MAX_PLAYERS, n)) : MAX_PLAYERS; }

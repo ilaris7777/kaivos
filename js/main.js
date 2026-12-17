@@ -56,11 +56,14 @@ import { createTuningPanel, loadTuning } from './shared/dev/panel.js';
 import { announcePerks } from './shop/model/perkToast.js';
 import { createHost } from './net/host.js';
 import { createGuest } from './net/guest.js';
-import { createBroadcastTransport } from './net/transport.js';
+import { createBroadcastTransport, createMuxTransport } from './net/transport.js';
+import { createOnlineHost, connectByCode } from './net/online.js';
+import { makeLock } from './net/crypto.js';
+import { normalizeCode } from './net/gameCode.js';
 import { createNetPanel } from './net/ui/netPanel.js';
 import { HOST_ID } from './shared/party.js';
 import { enableCashLog, cashLog } from './shared/cashLog.js';
-import { MP_KIND, guestKeyFrom } from './shared/mpWorld.js';
+import { MP_KIND, guestKeyFrom, cleanLobby } from './shared/mpWorld.js';
 import { remoteEconomy } from './net/econPort.js';
 
 const STEP = 1 / 60, MAX_FRAME = 0.1, AUTOSAVE_MS = 60000, MP_AUTOSAVE_MS = 30000;   // a multiplayer world saves every 30 s (and when the host leaves)
@@ -74,8 +77,8 @@ let overlay = null;          // { kind, close() } for inventory / craft / pause 
 let mapHandle = null;
 let homeMine = null;        // the home mine while the player is in a level scene (abandoned mine, event level): it stays in memory untouched; `mine` is then the level. The one rule: saving always writes the HOME mine (saveTarget).
 const inLevel = () => !!homeMine;
-let net = null;              // multiplayer dev session over BroadcastChannel (js/net): { role: 'host', host, panel } | { role: 'guest', client, panel }. null = single player
-let world = { kind: 'sp', party: null };   // the open slot: a single-player game, or a multiplayer world (kind 'mp': party = Map(guestKey -> slice), saved with the cash log)
+let net = null;              // multiplayer session (js/net): { role: 'host', host, mux, online, panel } | { role: 'guest', client, transport, panel }. null = single player
+let world = { kind: 'sp', party: null, lobby: null };   // the open slot: a single-player game, or a multiplayer world (kind 'mp': party = Map(guestKey -> slice) and lobby = { code, lock, max, online }, saved with the cash log)
 const isMpWorld = () => world.kind === MP_KIND;
 const isGuest = () => !!net && net.role === 'guest';
 let leaving = false, deviceJson = '';   // leaving: the page is being reloaded to the start menu (Päävalikko)
@@ -104,7 +107,7 @@ function mpExtras() {
   if (!isMpWorld()) return null;
   const party = net && net.role === 'host' ? net.host.party() : world.party, cash = cashLog(state) || [];
   for (const e of cash) if (e.n === undefined && e.by === HOST_ID) e.n = 'Isäntä';   // bought while not hosting: the host's own name (a live host names every entry itself)
-  return { mp: { party, cash } };
+  return { mp: { party, cash, lobby: world.lobby } };
 }
 
 // The device settings live in one global key shared by all slots (written when they changed). The slot's own copy of state.settings stays in the save too (rollback-friendly).
@@ -619,32 +622,51 @@ function frame(now) {
   debug.frame(dtMs);
 }
 
-// ---------- multiplayer (dev): host in this tab, guests in other tabs of the same browser (?mp=join), over BroadcastChannel ----------
-// The protocol and the sync are transport-independent (js/net); the real network carrier replaces createBroadcastTransport later.
+// ---------- multiplayer: the host listens on two carriers at once (js/net/transport.js createMuxTransport): BroadcastChannel (dev: other tabs of this
+// browser, ?mp=join) and, once the host opens the game online, WebRTC by game code (js/net/online.js, rtcTransport.js; PeerJS loaded on demand).
 const MP_CHANNEL = 'kaivos-mp';
+const pageBase = () => location.origin + location.pathname;
 function startHost() {
   if (net) return net.role === 'host';
   if (!state || !mine || isLevelMine(mine)) return false;
   if (!isMpWorld()) { hostFromCopy().catch((e) => console.error(e)); return true; }   // a single-player game never turns into a multiplayer world: the world is a copy of it
-  const tr = createBroadcastTransport(MP_CHANNEL);
-  if (!tr) { toast('net.startFail'); return false; }
+  if (!world.lobby) world.lobby = cleanLobby(null);
+  const lobby = world.lobby, mux = createMuxTransport('host');
+  const bc = createBroadcastTransport(MP_CHANNEL);
+  if (bc) mux.add('b', bc);
   enableCashLog(state);
-  const host = createHost({ transport: tr, getState: () => state, getMine: () => mine, name: 'Isäntä', party: world.party,
+  const host = createHost({ transport: mux, getState: () => state, getMine: () => mine, name: 'Isäntä', party: world.party, lock: lobby.lock, maxPlayers: lobby.max,
     onEvent: (type, d) => {
       if (type === 'join') toast(d.back ? 'net.rejoined' : 'net.joined', { name: d.name });
       else if (type === 'leave') { toast('net.left', { name: d.name }); save(); }   // the guest's slice is in the world: saved now
       else if (type === 'ping') toast('net.ping', { name: d.name, q: d.q, r: d.r });
       else if (type === 'countdown') showNotice(d.kind, d.left, true);
     } });
-  net = { role: 'host', host, panel: null };
-  net.panel = createNetPanel(hudRoot, { role: 'host', getState: () => state, roster: () => host.roster(), localId: () => HOST_ID, hint: location.pathname + '?mp=join', onStop: stopHost });
+  let lastOnline = '';
+  const online = createOnlineHost({ mux, lobby, base: pageBase(), onChange: () => {
+    const k = online.status + '|' + lobby.code + '|' + lobby.online;
+    if (k !== lastOnline) { lastOnline = k; if (online.status === 'open' || online.status === 'off') save(); }   // the code and the online choice live in the world save
+    if (net && net.panel) net.panel.update();
+  } });
+  net = { role: 'host', host, mux, online, panel: null };
+  net.panel = createNetPanel(hudRoot, { role: 'host', getState: () => state, roster: () => host.roster(), localId: () => HOST_ID, hint: bc ? location.pathname + '?mp=join' : null, onStop: stopHost,
+    guests: () => host.guests, rtt: (peer) => mux.rtt(peer), online,
+    kick: (pid) => { const g = host.guests.find((x) => x.pid === pid); if (host.kick(pid) && g) toast('net.kicked', { name: g.name }); },
+    lobby: {
+      locked: () => !!lobby.lock,
+      max: () => lobby.max,
+      setMax: (n) => { lobby.max = Math.max(2, Math.min(4, n | 0)); host.setMaxPlayers(lobby.max); save(); },
+      async setPassword(pw) { const l = await makeLock(pw); if (!l || !net || net.host !== host) return false; lobby.lock = l; host.setLock(l); await save(); return true; },   // only the salt and the PBKDF2 key are kept
+      clearPassword() { lobby.lock = null; host.setLock(null); save(); },
+    } });
   toast('net.started');
+  if (lobby.online) online.start();                       // hosted online last time: back online at once (with the same code while it is free)
   return true;
 }
 function stopHost() {
   if (!net || net.role !== 'host') return;
   if (flowWait) { const w = flowWait; flowWait = null; net.host.cancelCountdown(); w(false); }
-  net.host.close(); net.panel.destroy(); net = null;
+  net.online.close(); net.host.close(); net.panel.destroy(); net = null;
   toast('net.stopped'); save();
 }
 /**
@@ -660,7 +682,7 @@ async function hostFromCopy() {
   try { meta = await sv.slots.copyToMp(sv.slot); }
   catch (e) { console.error(e); toast(e && e.message === 'full' ? 'net.copyFull' : 'net.copyFail'); return; }
   sv.setSlot(meta.id);
-  world = { kind: MP_KIND, party: new Map() };
+  world = { kind: MP_KIND, party: new Map(), lobby: cleanLobby(null) };
   toast('net.copied', { name: meta.name });
   startHost();
   save();
@@ -700,6 +722,7 @@ function hostWhere() {
 function guestGone(reason) {
   if (leaving) return;
   leaving = true;
+  if (net && net.transport) { try { net.transport.close(); } catch (e) { /* gone */ } }   // no quiet reconnects to a host that sent us away
   if (overlay) closeOverlay();
   const p = $('loading-text'); p.textContent = t('net.left.' + reason);
   const b = document.createElement('button'); b.className = 'btn pink'; b.type = 'button'; b.textContent = t('net.backToMenu'); b.onclick = () => { location.href = location.pathname; };
@@ -707,45 +730,70 @@ function guestGone(reason) {
   loading.hidden = false;
 }
 function leaveGuest() { if (isGuest()) net.client.leave(); }
-/** Boot as a guest: wait for the host's world, then run the normal loop with the guest's step (no slot, nothing saved). */
-async function bootGuest() {
+const MP_NAME_KEY = 'kaivos:mpName';
+function localStore() { try { return window.localStorage; } catch (e) { return null; } }
+/** The join failed or ended: the reason, "Yritä uudelleen" (back to the join form, prefilled; a by-code join only) and "Takaisin valikkoon". */
+function guestFail(text, code) {
+  const p = $('loading-text'); p.textContent = text;
+  const row = document.createElement('span'); row.className = 'row';
+  if (code) { const r = document.createElement('button'); r.className = 'btn pink'; r.type = 'button'; r.dataset.act = 'join-retry'; r.textContent = t('net.join.retry'); r.onclick = () => { location.href = location.pathname + '?mp=join&code=' + encodeURIComponent(code); }; row.append(r); }
+  const b = document.createElement('button'); b.className = 'btn' + (code ? '' : ' pink'); b.type = 'button'; b.textContent = t('net.backToMenu'); b.onclick = () => { location.href = location.pathname; };
+  row.append(b);
+  p.append(document.createElement('br'), row);
+  loading.hidden = false;
+}
+/**
+ * Boot as a guest: connect (over the internet by game code, or the dev BroadcastChannel when there is no code), wait for the host's world, then run the
+ * normal loop with the guest's step (no slot, nothing saved). join: { code, name, password } from the menu's join form; none = the dev tab (?mp=join&name=).
+ */
+async function bootGuest(join = null) {
   const saver = await preloadSaver().catch(() => null);
   const dev = saver ? await readDeviceSettings(saver.storage).catch(() => null) : null;
   const settings = { ...newGame(1).settings, reducedMotion: prefersReducedMotion(), ...(dev || {}) };
   document.documentElement.classList.toggle('reduced', settings.reducedMotion === true);
-  $('loading-text').textContent = t('net.connecting'); loading.hidden = false;
-  const tr = createBroadcastTransport(MP_CHANNEL);
-  if (!tr) throw new Error(t('net.startFail'));
-  const q = new URLSearchParams(location.search), name = (q.get('name') || 'Vieras ' + (1 + Math.floor(Math.random() * 99))).slice(0, 16);
-  let ls = null; try { ls = window.localStorage; } catch (e) { ls = null; }
+  const code = join && normalizeCode(join.code);
+  $('loading-text').textContent = code ? t('net.join.connecting', { code }) : t('net.connecting'); loading.hidden = false;
+  const q = new URLSearchParams(location.search), ls = localStore();
+  const name = ((join && join.name) || q.get('name') || 'Vieras ' + (1 + Math.floor(Math.random() * 99))).slice(0, 16);
+  if (join && join.name) { try { ls.setItem(MP_NAME_KEY, name); } catch (e) { /* private mode */ } }
+  let tr;
+  if (code) {
+    try { tr = await connectByCode(code, { onStatus: () => { if (net && net.panel) net.panel.update(); } }); }
+    catch (e) { if (!e || !e.reason) console.error(e); leaving = true; guestFail(t('net.rtc.err.' + ((e && e.reason) || 'signaling')), code); return; }   // a known reason is shown, not logged
+  } else {
+    tr = createBroadcastTransport(MP_CHANNEL);
+    if (!tr) throw new Error(t('net.startFail'));
+  }
   const key = guestKeyFrom(ls, q.get('as') || '');      // this browser's stable guest key: the host gives a returning key its backpack and tools back (?as=2: a second dev guest tab)
   let ok, bad;
   const ready = new Promise((res, rej) => { ok = res; bad = rej; });
-  const client = createGuest({ transport: tr, name, key, settings, onEvent: (type, d) => {
+  const client = createGuest({ transport: tr, name, key, settings, password: (join && join.password) || '', onEvent: (type, d) => {
     if (type === 'ready') ok();
     else if (type === 'refused') bad(new Error(t('net.refuse.' + d.reason)));
+    else if (type === 'auth') $('loading-text').textContent = t('net.join.auth');
     else if (type === 'reset') { state = client.state; mine = client.mine; if (overlay) closeOverlay(); makeRenderer(); mine.cam.snap = true; }
     else if (type === 'left') guestGone(d.reason);
     else if (type === 'toast') bus.emit('toast', d);
     else if (type === 'ping') toast('net.ping', { name: d.by, q: d.q, r: d.r });
     else if (type === 'notice') showNotice(d.kind, d.left, false);
   } });
+  const offLeave = tr.onPeer((p, what) => { if (what === 'leave' && client.status !== 'ready') bad(new Error(t('net.rtc.err.' + (tr.reason || 'lost')))); });   // the link died while joining
   const poll = setInterval(() => { client.step(null, STEP); if (client.status === 'joining') $('loading-text').textContent = t('net.joining'); }, 100);
   try { await ready; }
   catch (e) {
-    clearInterval(poll); client.leave(); leaving = true;
-    const p = $('loading-text'); p.textContent = e.message;
-    const b = document.createElement('button'); b.className = 'btn pink'; b.type = 'button'; b.textContent = t('net.backToMenu'); b.onclick = () => { location.href = location.pathname; };
-    p.append(document.createElement('br'), b);
+    clearInterval(poll); offLeave(); client.leave(); leaving = true;
+    guestFail(e.message, code);
     return;
   }
+  offLeave();
   clearInterval(poll);
-  net = { role: 'guest', client, panel: null };
+  net = { role: 'guest', client, transport: tr, panel: null };
   state = client.state; mine = client.mine;
   tuning.cellPx = state.settings.cellPx || tuning.cellPx;
   setupUi();
   makeRenderer(); mine.cam.snap = true;
-  net.panel = createNetPanel(hudRoot, { role: 'guest', getState: () => state, roster: () => state.roster || [], localId: () => client.pid, onStop: leaveGuest, where: hostWhere });
+  net.panel = createNetPanel(hudRoot, { role: 'guest', getState: () => state, roster: () => state.roster || [], localId: () => client.pid, onStop: leaveGuest, where: hostWhere,
+    link: () => (code ? { status: tr.status === 'reconnecting' ? 'reconnecting' : 'open', rtt: tr.rtt() } : { status: 'local', rtt: null }) });
   window.addEventListener('resize', () => renderer && renderer.resize());
   window.addEventListener('pagehide', () => { if (isGuest()) net.client.leave(); });
   loading.hidden = true;
@@ -808,7 +856,7 @@ async function startChoice(choice, saver) {
     try { saved = await saver.load(); } catch (e) { console.error(e); }
     if (!saved) { saver.setSlot(null); throw new Error(t('menu.err.load')); }
     state = saved.state;
-    if (saved.kind === MP_KIND) { world = { kind: MP_KIND, party: saved.party || new Map() }; enableCashLog(state, saved.cash || []); }   // a multiplayer world: this tab hosts it
+    if (saved.kind === MP_KIND) { world = { kind: MP_KIND, party: saved.party || new Map(), lobby: saved.lobby || cleanLobby(null) }; enableCashLog(state, saved.cash || []); }   // a multiplayer world: this tab hosts it
     slots.setLast(choice.id).catch((e) => console.error(e));
     return saved;
   }
@@ -819,10 +867,10 @@ async function startChoice(choice, saver) {
     state = newGame(choice.seed, { mapVersion: devCode || choice.mapVersion, name: slotName });
     if (!deviceSettings) state.settings.reducedMotion = prefersReducedMotion();
     else Object.assign(state.settings, deviceSettings);
-    if (choice.mp) { world = { kind: MP_KIND, party: new Map() }; enableCashLog(state); }   // "Uusi moninpelimaailma"
+    if (choice.mp) { world = { kind: MP_KIND, party: new Map(), lobby: cleanLobby(null) }; enableCashLog(state); }   // "Uusi moninpelimaailma"
     await saver.save(state, null, { fresh: true, ...(mpExtras() || {}) });      // explicit empty delta, no .bak copy; the first blob goes in before the card exists, so a card never lacks its data
     await slots.createSlot({ id, name: slotName, state, kind: choice.mp ? MP_KIND : null });
-  } catch (e) { saver.setSlot(null); state = null; world = { kind: 'sp', party: null }; throw e; }
+  } catch (e) { saver.setSlot(null); state = null; world = { kind: 'sp', party: null, lobby: null }; throw e; }
   return null;
 }
 let deviceSettings = null;
@@ -851,16 +899,20 @@ async function boot() {
     } catch (e) { console.error(e); saver.setSlot(null); }
   }
   if (deviceSettings) document.documentElement.classList.toggle('reduced', deviceSettings.reducedMotion === true);
-  if (new URLSearchParams(location.search).get('mp') === 'join') { await bootGuest(); return; }   // a multiplayer guest tab (dev: BroadcastChannel): no slot, no menu
+  const qs = new URLSearchParams(location.search), joinLinkCode = qs.get('mp') === 'join' && qs.has('code') ? (qs.get('code') || '').slice(0, 12) : null;
+  if (qs.get('mp') === 'join' && joinLinkCode === null) { await bootGuest(); return; }   // a dev guest tab (BroadcastChannel, ?mp=join&name=...): no slot, no menu
+  const ls0 = localStore(); let savedName = ''; try { savedName = (ls0 && ls0.getItem(MP_NAME_KEY)) || ''; } catch (e) { savedName = ''; }
   const menuRoot = $('menu-root');
   let saved = null;
   for (;;) {
     loading.hidden = true;
     const choice = await openStartMenu(menuRoot, { slots, notice, legacyBlocked: () => legacyBad, retryLegacy: async () => ({ notice: await runLegacy() }),
       usage: async () => ({ localChars: usesLocalStorage() ? localStorageChars(localStorage) : null, legacyChars: await slots.legacyChars() }), desktop: matchMedia('(pointer: fine)').matches, defaultSeed: () => (Math.random() * 2 ** 32) >>> 0,
+      joinCode: joinLinkCode, joinName: savedName.slice(0, 16),
       openSettings: menuSettingsPanel(storage, () => deviceSettings || {}, (d) => { deviceSettings = d; }) });
     notice = '';
-    if (choice.kind === 'join') { location.href = location.pathname + '?mp=join'; return; }   // Moninpeli -> Liity peliin (dev: a guest tab of this browser)
+    if (choice.kind === 'join' && choice.code) { $('menu-root').replaceChildren(); await bootGuest(choice); return; }   // Liity peliin: by game code over the internet, in this page (the password never goes into a URL)
+    if (choice.kind === 'join') { location.href = location.pathname + '?mp=join'; return; }   // the dev join: a host in another tab of this browser
     $('loading-text').textContent = t('menu.loading'); loading.hidden = false;
     try { saved = await startChoice(choice, saver); break; }
     catch (e) { console.error(e); notice = e && e.message === 'full' ? t('menu.new.full') : /quota/i.test(String(e && (e.name + e.message))) ? t('menu.warn.quotaErr') : (choice.kind === 'play' ? e.message : t('menu.err.create', { msg: e && e.message ? e.message : String(e) })); }

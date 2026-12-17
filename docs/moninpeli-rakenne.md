@@ -136,7 +136,7 @@ Fake hub delivery, drops, jitter / reordering, junk decoding; a BroadcastChannel
 
 ## Known gaps after M2b
 
-- No real network carrier yet; `BroadcastChannel` trusts the self-declared sender id (own tabs only). The real transport must authenticate peers (the room's user id) and keep the 64 KB guest / 4 MB welcome limits in mind (a big welcome may need splitting into pages).
+- (Done in the network step, below:) no real network carrier yet; `BroadcastChannel` trusts the self-declared sender id (own tabs only). The real transport must authenticate peers and keep the 64 KB guest / 4 MB welcome limits in mind (a big welcome may need splitting into pages).
 - (Done in M3, below:) the guest's shop / museum / craft UI through the economy port; guest slices and the cash log saved in the world; rejoin by a stable guest key instead of the name; countdowns for the host-only flows.
 - Hidden host tabs are throttled by the browser (see above); a real deployment needs the host's tab visible or a worker-driven loop.
 - Others' toasts and sounds on the host (a guest's blast, dig sounds) follow the M2a rules; a guest hears its own predicted dig and the host's events only as visuals.
@@ -202,10 +202,79 @@ Playwright smoke `/tmp/smoke-mp/smoke-m3.cjs` (no web server: `page.route` on ht
 
 ## Known gaps after M3
 
-- The real carrier is still open; persistence is local to the host's machine by decision (no cloud db, no encryption of locked games: decision 3's lock belongs to the carrier / lobby step).
+- (Done in the network step, below:) the real carrier; persistence stays local to the host's machine by decision (no cloud db, so no encrypted world documents: decision 3's lock is the join handshake).
 - Guests have no map view: the host's hex is shown read-only; there is no guest UI that sends a "Mennään tänne" ping yet (the action exists).
 - Guests start at the shop on every join (the last position is not saved per player).
 - The shop's remote redraw polls the guest's state; long lists (the market) redraw only their list, other tabs re-render when nothing is focused.
 - Countdowns: the host can still act during the 10 s (e.g. go to the map); a newer flow replaces the older one. An event level ending, a mineral cache finishing and leaving a level are immediate (no countdown).
 - The event shop, the hoard loadout and contracts / the merchant are host-only screens; a guest in a level has no event shop.
 
+
+
+# Network step: WebRTC transport, join by game code, password lock
+
+Written 2026-12-17. The platform recommendation (the user's final choice is still open, so it sits behind the transport interface and can be swapped): WebRTC data channels through **PeerJS 1.5.5** (vendored, MIT) with PeerJS's free public signalling server `0.peerjs.com` and public STUN `stun:stun.l.google.com:19302`. **No TURN relay.** Single player is unchanged and never loads PeerJS; `SAVE_VERSION` stays 26 (the new world fields are optional, see "Save").
+
+## Files
+
+| File | What |
+|---|---|
+| `js/vendor/peerjs/peerjs.min.js`, `LICENSE.txt` | The PeerJS browser bundle, unchanged except the dropped `sourceMappingURL` line; MIT, plus the licences of what it bundles (webrtc-adapter BSD-3-Clause, sdp, eventemitter3, peerjs-js-binarypack: MIT). Source URL and the original sha256 are in LICENSE.txt. |
+| `js/net/peerLoader.js` | `loadPeer()`: dynamic `import()` of the bundle (a classic IIFE: it sets `window.Peer`) the first time a world goes online or a guest joins by code. Rejects with `reason: 'browser'` without WebRTC. |
+| `js/net/gameCode.js` | Pure. 6-character codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no I, L, O, 0, 1; 31^6 ≈ 8.9e8), `newGameCode` (rejection sampling, crypto random), `normalizeCode` (case, spaces, dashes), `peerIdOf(code) = 'kaivos-' + code`, `codeOfPeerId`, `guestPeerId()` (`kaivos-g-` + 16 random characters: never code-shaped, and no HTTP id request), `joinLink(base, code)` = `…/?mp=join&code=XXXXXX`. |
+| `js/net/rtcTransport.js` | `createRtcTransport({ Peer, role, code, maxIn, peerOptions, timing, onStatus })`: the four-method transport plus `ready` (Promise), `status`, `reason`, `rtt(peer)`, `peers()`, `disconnect(peer)`. Also the pure `frameMessage` / `createReassembler`. |
+| `js/net/online.js` | `createOnlineHost({ mux, lobby, base, onChange })` (the host's online switch: `start()`, `stop()`, `close()`, `status`, `reason`, `code`, `link`) and `connectByCode(code)` (the guest). |
+| `js/net/crypto.js` | Pure WebCrypto (browser and node `globalThis.crypto.subtle`): `deriveKey`, `makeLock`, `makeProof`, `verifyProof`, `cleanLock`, base64url, constant-time compare, `hasSubtle`. |
+| `js/net/transport.js` | New `createMuxTransport()`: several carriers as one, peer ids tagged by carrier (`b:` BroadcastChannel, `r:` WebRTC). |
+| `js/net/host.js`, `guest.js`, `protocol.js` | The password handshake, `maxPlayers` (2–4), refuse + disconnect, the welcome fix (below). |
+| `js/net/ui/netPanel.js` | Host: online switch, code + copy, link + copy, password set / change / remove, player cap, roster with latency and kick. Guest: link status and latency. |
+| `js/menu/startMenu.js` | Moninpeli -> "Liity peliin" opens a join form (code, name, password); `?mp=join&code=XXXXXX` opens it prefilled. Touch devices see Moninpeli disabled with the reason. |
+| `tests/rtc.test.js`, `tests/fixtures/fakePeerJs.js` | 13 tests (below); an in-process fake of the PeerJS API. |
+| `tools/smoke-rtc.cjs` | Playwright smoke with the REAL PeerJS bundle and REAL WebRTC between two browser contexts; only the signalling WebSocket is faked (below). |
+
+## The transport
+
+- Host: one `Peer('kaivos-' + code)`. Guests: one `Peer('kaivos-g-…')` each and one DataConnection to the host, `{ reliable: true, serialization: 'raw' }` (ordered, reliable SCTP). The **sender id is the connection's remote peer id**: a message is attributed to the connection it arrived on, never to a field inside it (the BroadcastChannel weakness is gone for internet peers). In the host's mux these ids are `r:kaivos-g-…`, so a same-browser tab (`b:`) can never pose as one.
+- Wire: `'m' + json` for one message; longer ones as `'c' + id + '.' + i + '.' + n + '|' + part` chunks of at most 16 000 characters (ASCII) or 5 000 (otherwise), i.e. **every data channel message is ≤ 16 KB**, the interoperable SCTP size. The big welcome (a well-dug mine: hundreds of KB to MBs) is paged this way; PeerJS buffers behind `bufferedAmount` (8 MB). The reassembler is bounded: 4 partial messages per connection, a cap per message (host: 64 KB = `GUEST_MAX_BYTES`; guest: 4 MB), partials expire after 30 s, a dropped id never completes. Every whole message still goes through `decodeMessage`.
+- `'p' + t` / `'q' + t`: latency pings every 2 s (and one at once on connect), smoothed RTT per connection, shown in both panels.
+- Failures map to one reason each (`RTC_ERRORS`, text `net.rtc.err.<reason>`): `signaling` (the server cannot be reached: network / server / socket errors), `notFound` (no host with that code: PeerJS `peer-unavailable`), `codeTaken` (the host's code is held by someone else: the host picks a new code automatically, up to 4 tries), `ice` (no data channel within 15 s, or ICE `failed`: a strict NAT / firewall; the guest tries twice), `browser` (no WebRTC / PeerJS), `lost` (reconnecting failed), `invalid` (bad code), `closed`.
+- Disconnects: a guest whose data channel closes reconnects quietly (3 tries, 1.5 s apart) with the same peer id; the host keeps that guest for a 6 s grace time, and a new connection from the same id simply takes over (no leave, no join; the sync heals the gap: redundant inputs, re-sent actions, versioned chunks). The host losing the signalling server keeps every open game running (data is peer to peer) and reconnects every 3 s (`reconnecting`); new guests cannot find it meanwhile. A host that vanishes ends as `lost` on the guest -> "Isäntä poistui". A refused peer's connection is closed after the refusal (frees one of the host's 8 connection slots); a kicked guest is disconnected after the kick message.
+
+## Join flow and UI
+
+- Host: open a multiplayer world ("Isännöi") -> the in-game Moninpeli panel. "Avaa peli verkkoon" loads PeerJS, takes the world's code (saved: the same code next time while it is free) and shows the code (copy button) and the link (copy button). The world remembers it was online and goes online at once the next time it is hosted; "Sulje verkosta" turns that off. The same-browser dev carrier (F3, `?mp=join` tabs) runs alongside at all times.
+- The panel also holds the password (set / change / remove; at least 4 characters; "Lasketaan avainta…" while PBKDF2 runs), the player cap 2–4 (guests in the game stay), the roster with each guest's latency and a kick button, and the honest notes: the lock is for friends, never reuse a password, only the derived key is stored (also in exports), there is no public game list (P2P has no directory), joining goes through 0.peerjs.com and players see each other's IP addresses, strict networks may block the direct connection.
+- Guest: start menu -> Moninpeli -> "Liity peliin" (or a link `…/?mp=join&code=XXXXXX`): code (prefilled), name (remembered in `kaivos:mpName`), password (optional). The password never goes into a URL: the join runs in the same page. While connecting: "Yhdistetään isäntään koodilla …", "Tarkistetaan salasanaa…", "Ladataan isännän kaivosta…". Every failure shows its reason with "Yritä uudelleen" (back to the prefilled form) and "Takaisin valikkoon": code not found, signalling unreachable, ICE / NAT (with advice: try another network, e.g. home Wi-Fi or a phone hotspot), full, version mismatch ("päivitä sivu"), wrong password ("Väärä salasana."), password needed, too many tries, host left, kicked.
+- Desktop only (as before): on touch the Moninpeli button is disabled with "Moninpeli toimii vain tietokoneella (hiiri ja näppäimistö)."; a join link opened on a phone says the same.
+
+## Password lock (decision 3, adapted to P2P)
+
+- Host stores `lobby.lock = { salt, key, it }` in the world save: salt 16 random bytes, `key` = PBKDF2-HMAC-SHA-256(password in NFC, salt, 310 000 rounds, 256 bits), base64url. Never the password.
+- Handshake (in host.js / guest.js, so every carrier gets it): a new guest's `hello` (after the version, kicked, name, key, in-use and full checks) is answered with `auth { n: 16-byte nonce, salt, it }`. The guest derives K and sends `hello { …, n, proof: HMAC-SHA-256(K, n ‖ guestKey) }`. The host checks it with its own K (constant-time compare) and only then admits the guest; wrong -> `refuse 'password'`. A nonce is per peer and used once (a captured proof cannot be replayed by its peer or another one), and the guest key inside the proof binds it to that player. No lock -> no `auth` at all.
+- Rate limit: 5 proof checks a minute per peer, 30 a minute in all (a P2P attacker can make up new peer ids) -> `refuse 'tooMany'`.
+- The guest refuses a challenge with fewer than 310 000 or more than 2 000 000 rounds or a malformed nonce (`badAuth`): a code-squatting "host" cannot ask for a cheap hash or stall the guest's CPU.
+- WebCrypto needs a secure page: GitHub Pages and the artifact are https; on plain http the panel says "Salasana vaatii suojatun sivun (https)" and a guest gets `refuse 'insecure'`.
+- Changing the password: new salt and key, the guests in the game stay, newcomers need the new one. Removing it opens the world again.
+- Limits (said in the UI): a lock for friends, not security for anything valuable. Whoever has the world save or an export has K and can pass the handshake; a host (or someone squatting a code) who gets a proof can guess a weak password offline (310 000 rounds make each guess slow); the host's browser is the authority over its own world; the game code itself is the only "directory", so anyone who learns it can try to join an open world.
+
+## Save
+
+The mp blob gains an optional `lobby: { code, lock, max, online }` (`mpWorld.cleanLobby`: a bad code -> null, a malformed lock -> null (no password), max outside 2–4 -> 4, online only when `true`). A blob without it (every world saved before this step, and every new copy of a single-player game) loads as code null, no password, 4 players, offline: **no `SAVE_VERSION` bump and no migration needed.** Single-player blobs never carry it.
+
+## Fix found on the way (host.js)
+
+A welcome built its delta from the live terrain while the host's frame shadow could be older: a cell that changed after the last frame and then changed back to the shadow's value (sand falling through) was never sent to the new guest, and the re-sends at the same version were skipped by the guest. `welcome()` now first sends the pending changes as a frame, so shadow, delta and chunk versions agree. (Found by the paged-welcome test; the BroadcastChannel smoke had passed only because little was moving.)
+
+## Tests
+
+`tests/rtc.test.js` (13): crypto (RFC 7914 PBKDF2-SHA-256 and RFC 4231 HMAC vectors, the game's 310 000-round derivation = node's own PBKDF2, NFC, base64url; a lock holds no plaintext; a proof passes only with the right password, nonce and guest key; junk is false); game codes (alphabet, uniformity, normalising, code <-> peer id, guest ids never code-shaped, the link); chunking (16 KB frames also for non-ASCII, out-of-order reassembly, duplicates, caps, junk headers, pending limit, expiry); the WebRTC transport against the fake PeerJS (host + 2 guests, a 2 MB welcome in order and intact, sender = connection, the host's inbound cap, RTT, leave after grace, host gone; reasons notFound / signaling / codeTaken / ice / invalid / browser; a cut data channel reconnects without leave or join, the host's signalling loss keeps the game, giving up when the host is gone); the mux; the handshake over the fake hub (right / wrong / no password, no challenge when unlocked, password change, the 4-player cap; a replayed proof (own and another peer's) never joins, 5 tries a minute then `tooMany`, a cheap or junk challenge refused by the guest); max players; a whole locked session over the fake PeerJS with a chunked welcome and identical terrain; the lobby in the save (round trip, no plaintext, old blobs and junk get defaults, no lobby in single player). Whole suite: 973 tests.
+
+`tools/smoke-rtc.cjs` (Playwright, headless Chromium, no web server: `page.route` on https://kaivos.test/): **real PeerJS bundle and real WebRTC data channels** between separate browser contexts (separate storage, like two machines). `0.peerjs.com` is blocked by the sandbox proxy, so only the signalling WebSocket is answered in-process (`context.routeWebSocket`, PeerJS server protocol: OPEN, ID-TAKEN, OFFER / ANSWER / CANDIDATE relay, EXPIRE); STUN is unreachable there too, so ICE uses host candidates (Chromium flag `--disable-features=WebRtcHideLocalIpsWithMdns`). It checks: PeerJS not loaded before going online; code + link; password saved as salt + key only; a wrong code -> "Peliä ei löytynyt…"; the link prefills the join form; wrong password -> "Väärä salasana." and retry with code and name prefilled; the right password joins; a ~300 KB welcome over the data channel gives identical terrain; latency shown; the guest walks and the host's copy agrees; cap 2 -> "Peli on täynnä"; kick; another guest joins; the host stops -> "Isäntä poistui"; no console errors. The BroadcastChannel smokes (`/tmp/smoke-mp/smoke-net.cjs`, `smoke-m3.cjs`) still pass.
+
+## Known gaps / risks after the network step
+
+- **Not tested against the real `0.peerjs.com` or across real NATs** (the sandbox blocks it): the free public server has no SLA and can be down or rate-limited; the PeerJS server protocol was reproduced from the client bundle. A self-hosted PeerJS server (or another carrier) only needs `peerOptions` (host, port, path, key) or a new transport module.
+- No TURN: two strict NATs (symmetric NAT, some mobile and corporate networks) cannot connect; the guest gets the `ice` message with advice. A TURN service would need credentials and costs money.
+- Peer-to-peer reveals each player's IP address to the others (said in the join form). Game codes are short: anyone who guesses or learns a code can try an open world (31^6 codes; the password is the lock).
+- A guest's dropped data channel is healed if it comes back within ~6 s; longer outages end the session (rejoin by key restores the backpack and tools).
+- The host's tab must stay visible (browsers throttle hidden tabs), as before.

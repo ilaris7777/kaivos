@@ -1,7 +1,9 @@
 // Start menu (aloitusvalikko): Jatka, Pelit, Uusi peli, Moninpeli (desktop, "Tulossa"), Asetukset; the slot list with rename / delete (8-s undo), export to a file and
 // import from one (0.43, js/shared/saveFile.js), and the new-game form.
 // DOM only; the slot storage is the injected manager (shared/slots.js). Keyboard: Enter / Space = Jatka, arrows move between buttons, Esc goes back.
-// openStartMenu(root, ctx) -> Promise of { kind: 'play', id } | { kind: 'new', name, seed, mapVersion, mp? } | { kind: 'copyMp', from } | { kind: 'join' }.
+// openStartMenu(root, ctx) -> Promise of { kind: 'play', id } | { kind: 'new', name, seed, mapVersion, mp? } | { kind: 'copyMp', from }
+//   | { kind: 'join', code, name, password } (join over the internet by game code) | { kind: 'join' } (dev: a host in another tab of this browser).
+// ctx.joinCode / ctx.joinName / ctx.joinError: open straight in the join form, prefilled (a ?mp=join&code=... link, or back after a failed join).
 // ctx: { slots, desktop, notice, openSettings(onClose), defaultSeed() }. Moninpeli (desktop, M3): a multiplayer world is a slot of kind 'mp' hosted from this
 // machine: a new one, or one from a copy of a single-player slot ("Pohjaksi yksinpelin tallennus"; the slot itself is untouched); "Liity peliin" opens a guest tab.
 import { h } from '../shared/dom.js';
@@ -9,6 +11,8 @@ import { t } from '../shared/i18n.js';
 import { MAX_SLOTS, UNDO_MS, NAME_MAX, defaultName, sanitizeName } from '../shared/slots.js';
 import { hash32 } from '../shared/rng.js';
 import { parseImport, exportText, exportFileName, IMPORT_MAX_CHARS } from '../shared/saveFile.js';
+import { normalizeCode } from '../net/gameCode.js';
+import { PASSWORD_MAX } from '../net/crypto.js';
 
 export const QUOTA_WARN_CHARS = 2500000;   // the localStorage fallback holds about 5 million characters in all (UTF-16: the real limit is in bytes, so warn at half)
 /** Used characters: the real localStorage content when the data lives there, else every slot twice (blob + .bak) plus the legacy keys. */
@@ -53,7 +57,7 @@ function mapIcon(version) {                // 1 classic: mountains, 2 Saaristo: 
 export function openStartMenu(root, ctx) {
   const { slots } = ctx;
   return new Promise((resolve) => {
-    let view = 'main', modal = false, finished = false, warnQuota = 0, noticeText = ctx.notice || '', infoText = '';
+    let view = ctx.joinCode != null && ctx.desktop ? 'join' : 'main', modal = false, finished = false, warnQuota = 0, noticeText = ctx.notice || (ctx.joinCode != null && !ctx.desktop ? t('menu.mp.touch') : ''), infoText = '';
     const blocked = () => !!(ctx.legacyBlocked && ctx.legacyBlocked());   // the legacy copy failed: a new game stays off until it is resolved
     let data = { last: null, list: [] };
     const undoToasts = h('div', { class: 'mn-toasts', 'aria-live': 'polite' });
@@ -127,9 +131,11 @@ export function openStartMenu(root, ctx) {
         h('div', { class: 'mn-grid' },
           h('button', { class: 'btn mn-big' + (m ? '' : ' pink'), type: 'button', 'data-act': 'new', text: t('menu.new'), disabled: bad, onclick: () => setView('new', '#mn-name') }),
           h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'games', text: t('menu.gamesN', { n: data.list.length }), disabled: data.list.length === 0, onclick: () => setView('games') }),
-          ctx.desktop ? h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', text: t('menu.multi'), onclick: () => setView('multi') }) : null,
+          ctx.desktop ? h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', text: t('menu.multi'), onclick: () => setView('multi') })
+            : h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', text: t('menu.multi'), disabled: true, title: t('menu.mp.touch'), 'aria-describedby': 'mn-mp-touch' }),
           h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'settings', text: t('menu.settings'), onclick: openSettings }),
           ...nav),
+        ctx.desktop || noticeText === t('menu.mp.touch') ? null : h('p', { class: 'note', id: 'mn-mp-touch', text: t('menu.mp.touch') }),
         h('div', { class: 'mn-row mn-tools' }, importBtn('small')),
         m ? h('p', { class: 'note mn-hint', text: t('menu.hint') }) : null,
       ];
@@ -210,7 +216,7 @@ export function openStartMenu(root, ctx) {
         h('p', { class: 'note', text: t('menu.mp.intro') }),
         h('div', { class: 'mn-grid' },
           h('button', { class: 'btn pink mn-big', type: 'button', 'data-act': 'new-mp', text: t('menu.mp.new'), disabled: full || bad, onclick: () => setView('newmp', '#mn-name') }),
-          h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'join', text: t('menu.mp.join'), title: t('menu.mp.joinTip'), onclick: () => finish({ kind: 'join' }) })),
+          h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'join', text: t('menu.mp.join'), title: t('menu.mp.joinTip'), onclick: () => setView('join', '#mn-code') })),
         full ? h('p', { class: 'mn-warn', role: 'alert', text: t('menu.new.full') }) : null,
         h('h3', { text: t('menu.mp.worlds') }),
         worlds.length ? h('ul', { class: 'mn-cards' }, worlds.map(card)) : h('p', { class: 'muted', text: t('menu.mp.noWorlds') }),
@@ -246,12 +252,40 @@ export function openStartMenu(root, ctx) {
       return [h('div', { class: 'overlay-head' }, h('h2', { text: t(mp ? 'menu.mp.newTitle' : 'menu.new.title') })), ...notices(), mp ? h('p', { class: 'note', text: t('menu.mp.newNote') }) : null, form];
     }
 
-    function render() { box.replaceChildren(...(view === 'games' ? renderGames() : view === 'new' || view === 'newmp' ? renderNew() : view === 'multi' ? renderMulti() : renderMain()).filter(Boolean)); }
+    // ---- join a game over the internet: game code (prefilled from a link), name, password if the host set one
+    function renderJoin() {
+      const code = h('input', { id: 'mn-code', class: 'mn-input mn-code', type: 'text', maxlength: '9', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters', placeholder: t('net.join.codePh'), 'aria-label': t('net.join.code') });
+      code.value = ctx.joinCode || '';
+      const name = h('input', { id: 'mn-jname', class: 'mn-input', type: 'text', maxlength: '16', autocomplete: 'nickname', 'aria-label': t('net.join.name') });
+      name.value = ctx.joinName || '';
+      const pw = h('input', { id: 'mn-jpw', class: 'mn-input', type: 'password', maxlength: String(PASSWORD_MAX), autocomplete: 'current-password', 'aria-label': t('net.join.password') });
+      const err = h('p', { class: 'mn-warn', role: 'alert', hidden: !ctx.joinError, text: ctx.joinError || '' });
+      const form = h('form', { class: 'mn-form', onsubmit: (e) => {
+        e.preventDefault();
+        const c = normalizeCode(code.value), nm = name.value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
+        if (!c) { err.textContent = t('net.join.badCode'); err.hidden = false; code.focus(); return; }
+        if (!nm) { err.textContent = t('net.join.badName'); err.hidden = false; name.focus(); return; }
+        finish({ kind: 'join', code: c, name: nm, password: pw.value });
+      } },
+        h('label', { for: 'mn-code', text: t('net.join.code') }), code,
+        h('label', { for: 'mn-jname', text: t('net.join.name') }), name,
+        h('label', { for: 'mn-jpw', text: t('net.join.password') }), pw,
+        err,
+        h('div', { class: 'mn-actions' }, h('button', { class: 'btn pink', type: 'submit', 'data-act': 'join-go', text: t('net.join.go') }),
+          h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => { ctx.joinError = ''; setView('multi'); } })),
+        h('p', { class: 'note', text: t('net.join.note') }),
+        h('p', { class: 'note', text: t('net.join.privacy') }),
+        h('p', { class: 'note', text: t('net.on.nat') }),
+        h('div', { class: 'mn-row' }, h('button', { class: 'btn small', type: 'button', 'data-act': 'join-dev', text: t('net.join.dev'), title: t('net.join.devTip'), onclick: () => finish({ kind: 'join' }) })));
+      return [h('div', { class: 'overlay-head' }, h('h2', { text: t('net.join.title') })), ...notices(), form];
+    }
+
+    function render() { box.replaceChildren(...(view === 'games' ? renderGames() : view === 'new' || view === 'newmp' ? renderNew() : view === 'multi' ? renderMulti() : view === 'join' ? renderJoin() : renderMain()).filter(Boolean)); }
 
     function onKey(e) {
       if (modal || finished) return;
       const tgt = e.target, tag = tgt && tgt.tagName;
-      if (e.key === 'Escape') { if (view !== 'main') { e.preventDefault(); e.stopPropagation(); setView(view === 'newmp' ? 'multi' : 'main'); } return; }
+      if (e.key === 'Escape') { if (view !== 'main') { e.preventDefault(); e.stopPropagation(); setView(view === 'newmp' || view === 'join' ? 'multi' : 'main'); } return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         const btns = [...box.querySelectorAll('button:not([disabled]):not([hidden])')]; if (!btns.length) return;
@@ -266,6 +300,6 @@ export function openStartMenu(root, ctx) {
     document.addEventListener('keydown', onKey, true);
     wrap.append(fileIn);
     root.replaceChildren(wrap);
-    (async () => { await refresh(); render(); focusFirst(); })();
+    (async () => { await refresh(); render(); focusFirst(view === 'join' ? (ctx.joinCode ? (ctx.joinName ? '#mn-jpw' : '#mn-jname') : '#mn-code') : null); })();
   });
 }

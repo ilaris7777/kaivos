@@ -140,3 +140,44 @@ export function createBroadcastTransport(channel = 'kaivos-mp', id = null, opts 
     close() { if (!open) return; post({ k: 'bye', from: id }); open = false; clearInterval(beat); try { bc.close(); } catch (e) { /* closed */ } },
   };
 }
+
+/**
+ * Several carriers as one transport (the host listens on the BroadcastChannel dev carrier AND on WebRTC at once). Peer ids get the carrier's tag
+ * ('b:c1x2', 'r:kaivos-g-...'), so a peer of one carrier can never speak as a peer of another. add(tag, transport) / remove(tag) while running;
+ * removing a carrier makes its peers leave. Extra methods of a carrier (rtt, disconnect) are reached through the tagged id.
+ */
+export function createMuxTransport(id = 'mux') {
+  const L = listeners(), subs = new Map();   // tag -> { tr, offs, peers: Set }
+  let open = true;
+  const split = (pid) => { const s = String(pid), i = s.indexOf(':'); return i < 0 ? null : { tag: s.slice(0, i), id: s.slice(i + 1) }; };
+  return {
+    id,
+    add(tag, tr) {
+      if (!open || !tr || subs.has(tag) || /[:*]/.test(tag)) return false;
+      const e = { tr, peers: new Set(), offs: [] };
+      e.offs.push(tr.onMessage((from, m) => L.fireMsg(tag + ':' + from, m)));
+      e.offs.push(tr.onPeer((p, what) => { if (what === 'join') e.peers.add(p); else e.peers.delete(p); L.firePeer(tag + ':' + p, what); }));
+      subs.set(tag, e);
+      return true;
+    },
+    remove(tag) {
+      const e = subs.get(tag);
+      if (!e) return;
+      subs.delete(tag);
+      for (const off of e.offs) off();
+      try { e.tr.close(); } catch (err) { /* gone */ }
+      for (const p of e.peers) L.firePeer(tag + ':' + p, 'leave');
+    },
+    get(tag) { const e = subs.get(tag); return e ? e.tr : null; },
+    send(to, msg) {
+      if (!open) return false;
+      if (to === '*') { let ok = false; for (const e of subs.values()) ok = e.tr.send('*', msg) || ok; return ok; }
+      const p = split(to), e = p && subs.get(p.tag);
+      return e ? e.tr.send(p.id, msg) : false;
+    },
+    onMessage: L.onMessage, onPeer: L.onPeer,
+    rtt(to) { const p = split(to), e = p && subs.get(p.tag); return e && e.tr.rtt ? e.tr.rtt(p.id) : null; },
+    disconnect(to) { const p = split(to), e = p && subs.get(p.tag); if (e && e.tr.disconnect) e.tr.disconnect(p.id); },
+    close() { if (!open) return; for (const tag of [...subs.keys()]) this.remove(tag); open = false; },
+  };
+}
