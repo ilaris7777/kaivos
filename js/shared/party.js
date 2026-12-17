@@ -18,11 +18,13 @@ export const PER_PLAYER_KEYS = Object.freeze(['player', 'backpack']);
 export const SHARED_PLAYER_KEYS = Object.freeze(['beacons', 'relics', 'gear', 'elevator']);
 
 const parties = new WeakMap();   // state -> Map(id -> slice)
+/** Symbol read through a guest view: the id of the player the view acts for (actorOf). The real state has none (= HOST_ID). */
+const ACTOR = Symbol.for('kaivos.actor');
 const isPer = (k) => k === 'player' || k === 'backpack';
 
 function makeView(state, slice) {
   return new Proxy(state, {
-    get(t, k) { return isPer(k) ? slice[k] : t[k]; },
+    get(t, k) { return isPer(k) ? slice[k] : k === ACTOR ? slice.id : t[k]; },
     set(t, k, v) { if (isPer(k)) slice[k] = v; else t[k] = v; return true; },
     has(t, k) { return isPer(k) || k in t; },
     deleteProperty(t, k) { if (isPer(k)) return false; return delete t[k]; },
@@ -53,7 +55,7 @@ export function addPartyMember(state, id, slice) {
   if (!m.has(id)) {
     const s = slice && slice.player && slice.backpack ? { player: slice.player, backpack: slice.backpack } : newPlayerSlice(state);
     for (const k of SHARED_PLAYER_KEYS) if (state.player && state.player[k] !== undefined) s.player[k] = state.player[k];
-    s.view = makeView(state, s);
+    s.id = id; s.view = makeView(state, s);
     m.set(id, s);
   }
   return playerCtx(state, id);
@@ -72,3 +74,6 @@ export function playerCtx(state, id = HOST_ID) {
   if (!s) return addPartyMember(state, id);     // an unknown guest gets a fresh slice (never the host's backpack)
   return { id: String(id), player: s.player, backpack: s.backpack, state: s.view };
 }
+
+/** Which player a state (or a guest's view from playerCtx) acts for: the guest's id for a view, HOST_ID for the real state. */
+export function actorOf(state) { return (state && state[ACTOR]) || HOST_ID; }

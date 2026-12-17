@@ -25,6 +25,7 @@ import { STEP_PRICE, STEPS_PER_PACK, WOOD_PRICE, ROPE_PRICE } from '../../shop/m
 import { markSeen } from '../../shop/model/museum.js';
 import { gearHeld, grantGear, GEAR_KINDS } from './gear.js';
 import { freeWeight, stackWeight } from '../../mine/model/backpack.js';
+import { spend } from '../../shared/cashLog.js';
 
 export const STEPS_EVERY = 6;
 export const TIME_EVERY_S = 8 * 60;
@@ -263,7 +264,7 @@ export function acceptOffer(state, i, moves) {
   if (state.money + EPS < o.fee) return { ok: false, reason: 'money' };
   const res = addContract(state, o.mat, o.pct, o.mins, o.cap);
   if (!res.ok) return res;
-  state.money = r2(state.money - o.fee);
+  spend(state, o.fee, 'contract');
   w.soldOut['o' + i] = true;
   return { ok: true, fee: o.fee };
 }
@@ -276,7 +277,7 @@ export function buyStepPack(state, moves) {
   if (w.stepsBought >= STEP_PACK_LIMIT) return { ok: false, reason: 'sold' };
   const price = stepPackPrice();
   if (state.money + EPS < price) return { ok: false, reason: 'money' };
-  state.money = r2(state.money - price);
+  spend(state, price, 'steps');
   state.player.steps += STEPS_PER_PACK;
   w.stepsBought++;
   if (w.stepsBought >= STEP_PACK_LIMIT) w.soldOut.steps = true;
@@ -292,14 +293,14 @@ export function buyGood(state, i, moves) {
     const { kind, tier } = gearOf(g);
     if (gearHeld(state, kind) >= tier) return { ok: false, reason: 'owned' };
     if (state.money + EPS < g.price) return { ok: false, reason: 'money' };
-    state.money = r2(state.money - g.price);
+    spend(state, g.price, 'gear:' + kind);
     grantGear(state, kind, tier);
     w.soldOut['g' + i] = true;
     return { ok: true, key: g.key, n: 1, price: g.price, gear: { kind, tier } };
   }
   if (state.money + EPS < g.price) return { ok: false, reason: 'money' };
   if (stackWeight(state, g.key, g.n) > freeWeight(state, g.key) + 1e-9) return { ok: false, reason: 'full' };
-  state.money = r2(state.money - g.price);
+  spend(state, g.price, 'item:' + g.key);
   state.backpack.items[g.key] = Math.round(((state.backpack.items[g.key] || 0) + g.n) * 1000) / 1000;
   markSeen(state, g.key);
   w.soldOut['g' + i] = true;

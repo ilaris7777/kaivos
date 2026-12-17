@@ -3,6 +3,7 @@
 // (flood fill from the start cell '0,0') and never saved. A bridge between two reached islands is a shortcut ("Oikotie").
 // Price: round50(1 500 x 1.4^min(n, 8) x (1 + 0.3 x max(0, n - 8)) x (0.65 + 0.05 x min(L, 11))), n = bridges built so far, L = sea hexes (the length factor is capped: L up to 17 stays x1.2).
 import { islandsOf, codeOf, seedOf, hexOf } from './mapApi.js';
+import { spend } from '../../shared/cashLog.js';
 
 export const START_CELL = '0,0';
 export const BASE_PRICE = 1500, GROWTH = 1.4, GROWTH_CAP_N = 8, LINEAR_STEP = 0.3, LEN_BASE = 0.65, LEN_STEP = 0.05, LEN_CAP = 11;
@@ -131,7 +132,7 @@ function revealSea(state, site) {
 export function buildBridge(state, key) {
   const c = canBuild(state, key);
   if (!c.ok) return c;
-  state.money = r2(state.money - c.price);
+  spend(state, c.price, 'bridge');
   state.map.bridges = [...(listOf(state) || []), key];
   revealSea(state, c.site);
   return c;

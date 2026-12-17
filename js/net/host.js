@@ -1,0 +1,339 @@
+// Multiplayer host (M2/M4/M5): the authoritative side. DOM-free; talks only through a transport (js/net/transport.js).
+//
+// The host runs the one real simulation: updateMine(mine, state, Map(playerId -> input)) with its own input and each guest's queued input, at the
+// fixed 60 Hz step. Guests send inputs (sequence-numbered, redundant) and actions; the host checks them (versions, rates, parameters, aim distance,
+// where the player stands; the model itself enforces reach, cooldowns, tool ownership and money) and answers with:
+//  - frames at 15 Hz: player snapshots, the last input each guest's body has consumed, changed cells per chunk (absolute values with chunk versions),
+//    a few full chunks re-sent after a change (drops heal), a rotating window of chunk versions (a guest that missed something asks for the chunk),
+//    the versions of the shared state keys and of each guest's own slice, the elevator cabin and the live charges;
+//  - 'kv' / 'me' / 'ck' replies to what a guest asks for (a key or chunk it is behind on), 'res' for actions, 'toast' for the guest's own messages.
+// See docs/moninpeli-rakenne.md (Protocol) for every message.
+import { updateMine, getDelta } from '../mine/model/mine.js';
+import { teleportToShop } from '../mine/model/mine.js';
+import { addPlayer, removePlayer, playerIndex, localPlayer } from '../mine/model/players.js';
+import { chargesDelta } from '../mine/model/blast.js';
+import { encodeFog } from '../mine/model/fog.js';
+import { playerCtx, addPartyMember, removePartyMember, HOST_ID, SHARED_PLAYER_KEYS } from '../shared/party.js';
+import { enableCashLog, cashLog } from '../shared/cashLog.js';
+import { bus } from '../shared/bus.js';
+import { CH } from '../mine/model/sand.js';
+import { runAction } from './actions.js';
+import {
+  VERSIONS, MAX_PLAYERS, FRAME_EVERY, KV_EVERY, FOG_EVERY, GUEST_MAX_BYTES, JITTER_MAX, GUEST_TIMEOUT_MS, RATE, EDGE_IN,
+  versionMismatch, cleanInput, clampAim, cleanName, int, str, encodeChunk, encodeCells, packBody,
+} from './protocol.js';
+
+/** Top-level state keys that are never synced (per player, device-local or a pure clock). */
+const NOT_SHARED = new Set(['player', 'backpack', 'settings', 'scene', 'stats']);
+const IDLE = Object.freeze({ moveX: 0, moveY: 0, jump: false, crouch: false, use: false, aim: null, hotbar: null });
+const RESEND_FIRST = 30, RESEND_NEXT = 90;   // ticks after a change: full chunk re-sends (0.5 s, then 1.5 s later)
+const WINDOW = 32;                            // chunk versions per frame (the rotating check)
+const MAX_FULL_PER_FRAME = 6, MAX_ASK_PER_FRAME = 8, MAX_KV_PER_FRAME = 4;
+
+/** The shared keys a guest gets: every top-level state key but NOT_SHARED, plus the team's parts of state.player, the cash log, trees, fog and names. */
+function sharedValues(state, mine, roster, fog) {
+  const out = {};
+  for (const k of Object.keys(state)) {
+    if (NOT_SHARED.has(k)) continue;
+    out[k] = k === 'mine' && state.mine ? { ...state.mine, elevator: null } : state[k];   // the cabin moves every tick: it rides in the frames
+  }
+  const team = {};
+  for (const k of SHARED_PLAYER_KEYS) if (state.player[k] !== undefined) team[k] = state.player[k];
+  out.team = team;
+  out.cash = cashLog(state) || [];
+  out.trees = mine.trees.map((t) => (t.gone ? 2 : t.cut ? 1 : 0));
+  out.roster = roster;
+  if (fog !== undefined) out.fog = fog;
+  return out;
+}
+/** A guest's own slice on the wire: hotbar, upgrades, tools, gadgets, exposure gear ... and the backpack (not the selection, which the guest drives). */
+function meValue(ctx) {
+  const pl = {};
+  for (const k of Object.keys(ctx.player)) if (k !== 'sel' && !SHARED_PLAYER_KEYS.includes(k)) pl[k] = ctx.player[k];
+  return { player: pl, backpack: ctx.backpack };
+}
+
+/**
+ * Start hosting. opts: transport, getState(), getMine() (the live objects: a new mine or a level is noticed and every guest re-joins it),
+ * name (the host's display name), now() (ms clock for timeouts and rates), versions (tests), onEvent(type, data) for the UI:
+ * 'join' { pid, name }, 'leave' { pid, name, reason }, 'ping' { pid, name, q, r }, 'reject' { pid, reason }.
+ */
+export function createHost(opts) {
+  const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
+  const hostName = cleanName(opts.name) || 'Isäntä';
+  const guests = new Map();        // peerId -> guest record
+  const buckets = new Map();       // peerId -> rate bucket (also for peers that have not joined)
+  const kicked = new Set(), parked = new Map();   // parked: name -> slice of a guest who left (rejoin with the same name gets it back, this session)
+  const stats = { frames: 0, rejected: {}, inputs: 0, dropped: 0 };
+  const kv = new Map();            // key -> { v, json }
+  let tick = 0, seq = 0, ep = 1, closed = false;
+  let cur = null;                  // { mine, mat, den, build (shadows), ver (chunk versions), due, left (re-sends), sweep, win }
+  let lastEl = '', lastCh = '';
+  const offs = [];
+
+  const reject = (g, reason) => { stats.rejected[reason] = (stats.rejected[reason] || 0) + 1; if (g) emit('reject', { pid: g.pid, reason }); };
+  const send = (to, m) => { try { tr.send(to, m); } catch (e) { console.error(e); } };
+  const roster = () => [[HOST_ID, hostName], ...[...guests.values()].map((g) => [g.pid, g.name])];
+
+  // ---- terrain bookkeeping for the current mine
+  function adopt(mine) {
+    const n = mine.cx * mine.cy;
+    cur = { mine, mat: mine.mat.slice(), den: mine.den.slice(), build: mine.build.slice(), ver: new Uint32Array(n), due: new Int32Array(n).fill(-1), left: new Uint8Array(n), sweep: 0, win: 0 };
+    mine.netDirty = new Uint8Array(n);
+  }
+  function diffChunk(k, cells, full) {
+    const m = cur.mine, x0 = (k % m.cx) * CH, y0 = ((k / m.cx) | 0) * CH, list = [];
+    for (let ly = 0; ly < CH && y0 + ly < m.h; ly++) for (let lx = 0; lx < CH && x0 + lx < m.w; lx++) {
+      const i = (y0 + ly) * m.w + x0 + lx;
+      if (m.mat[i] !== cur.mat[i] || m.den[i] !== cur.den[i] || m.build[i] !== cur.build[i]) {
+        const o = ly * CH + lx;
+        list.push(o & 255, o >> 8, m.mat[i], m.den[i], m.build[i]);
+        cur.mat[i] = m.mat[i]; cur.den[i] = m.den[i]; cur.build[i] = m.build[i];
+      }
+    }
+    if (!list.length) return;
+    const pv = cur.ver[k]; cur.ver[k] = seq;
+    if (list.length > 400 * 5) full.push([k, seq, encodeChunk(m, k)]);   // most of the chunk changed (a blast): the whole chunk is shorter
+    else cells.push([k, pv, seq, encodeCells(list)]);
+    cur.left[k] = 2; if (cur.due[k] < 0) cur.due[k] = tick + RESEND_FIRST;
+  }
+
+  // ---- shared state versions
+  function refreshKv(withFog) {
+    const st = opts.getState(), vals = sharedValues(st, cur.mine, roster(), withFog ? encodeFog(cur.mine) : undefined), out = {};
+    for (const [k, val] of Object.entries(vals)) {
+      const json = JSON.stringify(val === undefined ? null : val), e = kv.get(k);
+      if (!e) kv.set(k, { v: 1, json });
+      else if (e.json !== json) { e.v++; e.json = json; out[k] = e; }
+    }
+    for (const g of guests.values()) {
+      const json = JSON.stringify(meValue(playerCtx(st, g.pid)));
+      if (json !== g.meJson) { g.meJson = json; g.meV++; send(g.peer, { t: 'me', ep, v: g.meV, d: JSON.parse(json) }); }
+    }
+    for (const [k, e] of Object.entries(out)) send('*', { t: 'kv', ep, k, v: e.v, d: JSON.parse(e.json) });
+  }
+  const kvVersions = () => { const o = {}; for (const [k, e] of kv) o[k] = e.v; return o; };
+
+  // ---- guests
+  function bucket(peer) {
+    let b = buckets.get(peer);
+    if (!b) { b = { m: RATE.msgBurst, a: RATE.actBurst, t: now(), over: 0 }; buckets.set(peer, b); }
+    const t = now(), dt = Math.max(0, (t - b.t) / 1000); b.t = t;
+    b.m = Math.min(RATE.msgBurst, b.m + dt * RATE.msgPerS); b.a = Math.min(RATE.actBurst, b.a + dt * RATE.actPerS);
+    return b;
+  }
+  function freePid() { for (let i = 1; i < 16; i++) { const id = 'g' + i; if (![...guests.values()].some((g) => g.pid === id)) return id; } return null; }
+  function welcome(g) {
+    const st = opts.getState(), m = cur.mine;
+    refreshKv(true);
+    const kvAll = {}; for (const [k, e] of kv) kvAll[k] = { v: e.v, d: JSON.parse(e.json) };
+    const cv = {}; for (let k = 0; k < cur.ver.length; k++) if (cur.ver[k]) cv[k] = cur.ver[k];
+    g.meJson = JSON.stringify(meValue(playerCtx(st, g.pid))); g.meV++;
+    send(g.peer, { t: 'welcome', ep, pid: g.pid, seq, tick, host: hostName, args: m.createArgs || null, delta: getDelta(m), cv, kv: kvAll, me: { v: g.meV, d: JSON.parse(g.meJson) },
+      p: bodies(), el: st.mine && st.mine.elevator ? st.mine.elevator : null, acked: g.consumed });
+  }
+  function placeBody(g) {
+    const m = cur.mine;
+    if (playerIndex(m, g.pid) >= 0) return;
+    const b = addPlayer(m, g.pid, localPlayer(m)); b.name = g.name;
+    teleportToShop(m, b);
+  }
+  function join(peer, msg) {
+    if (!noticeMine()) return;                      // no mine yet (still loading): the guest says hello again
+    const v = versionMismatch(msg.v);
+    if (kicked.has(peer)) { send(peer, { t: 'refuse', reason: 'kicked' }); return; }
+    if (v) { reject(null, 'version'); send(peer, { t: 'refuse', reason: 'version', field: v, host: versions }); return; }
+    let g = guests.get(peer);
+    if (!g) {
+      const name = cleanName(msg.name);
+      if (!name) { send(peer, { t: 'refuse', reason: 'name' }); return; }
+      if (guests.size + 1 >= MAX_PLAYERS) { reject(null, 'full'); send(peer, { t: 'refuse', reason: 'full' }); return; }
+      const pid = freePid();
+      g = { peer, pid, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9 };
+      guests.set(peer, g);
+      addPartyMember(opts.getState(), pid, parked.get(name));
+      parked.delete(name);
+      placeBody(g);
+      emit('join', { pid, name });
+    } else if (now() - g.welcomedAt < 2000) return;   // a joined guest asking again (it missed the welcome, or a new world): at most every 2 s
+    g.welcomedAt = now();
+    welcome(g);
+  }
+  function leave(peer, reason) {
+    const g = guests.get(peer);
+    if (!g) return;
+    guests.delete(peer);
+    const st = opts.getState(), ctx = playerCtx(st, g.pid);
+    parked.set(g.name, { player: ctx.player, backpack: ctx.backpack });
+    removePartyMember(st, g.pid);
+    if (cur) removePlayer(cur.mine, g.pid);
+    emit('leave', { pid: g.pid, name: g.name, reason });
+  }
+
+  function onInputs(g, m) {
+    if (m.ep !== ep || !Array.isArray(m.l) || m.l.length > 32) return;
+    const s0 = int(m.s, 1, 2 ** 31);
+    if (s0 == null) return;
+    const hb = playerCtx(opts.getState(), g.pid).player.hotbar.length;
+    for (let j = 0; j < m.l.length; j++) {
+      const s = s0 + j;
+      if (s <= g.lastSeq) continue;
+      g.q.push({ s, inp: cleanInput(m.l[j], hb) }); g.lastSeq = s; stats.inputs++;
+    }
+    if (Array.isArray(m.nc)) for (const k of m.nc.slice(0, 64)) if (Number.isInteger(k) && k >= 0 && k < cur.ver.length) g.needC.add(k);
+    if (Array.isArray(m.nk)) for (const k of m.nk.slice(0, 32)) if (typeof k === 'string' && (kv.has(k) || k === 'me')) g.needK.add(k);
+  }
+  function onAct(g, m, b) {
+    const id = int(m.id, 1, 2 ** 31);
+    if (id == null) return;
+    if (g.acts.has(id)) { send(g.peer, { t: 'res', id, r: g.acts.get(id) }); return; }   // a re-sent request: the same answer, never run twice
+    if (b.a < 1) { reject(g, 'rate'); return; }    // no answer: the guest retries a little later
+    b.a -= 1;
+    const name = str(m.a, 24), r = runAction(opts.getState(), cur.mine, g.pid, name, m.p);
+    const res = JSON.parse(JSON.stringify(r, (k, v) => (v === Infinity ? null : v)));
+    if (!res.ok) reject(g, res.reason || 'fail');
+    g.acts.set(id, res);
+    if (g.acts.size > 32) g.acts.delete(g.acts.keys().next().value);
+    send(g.peer, { t: 'res', id, r: res });
+    if (res.ok && name === 'ping') { send('*', { t: 'ping', by: g.pid, q: res.q, r: res.r }); emit('ping', { pid: g.pid, name: g.name, q: res.q, r: res.r }); }
+  }
+  offs.push(tr.onMessage((peer, m) => {
+    if (closed || !m) return;
+    const b = bucket(peer);
+    if (b.m < 1) { b.over++; stats.dropped++; reject(guests.get(peer), 'rate'); if (b.over > RATE.floodKick && guests.has(peer)) kick(guests.get(peer).pid, 'flood'); return; }
+    b.m -= 1;
+    if (JSON.stringify(m).length > GUEST_MAX_BYTES) { reject(guests.get(peer), 'size'); return; }
+    if (m.t === 'hello') { join(peer, m); return; }
+    const g = guests.get(peer);
+    if (!g) return;                                 // not joined (or a host-only message type from a peer): ignored
+    g.heard = now();
+    if (m.t === 'in') onInputs(g, m);
+    else if (m.t === 'act') onAct(g, m, b);
+    else if (m.t === 'bye') leave(peer, 'bye');
+    else reject(g, 'bad');
+  }));
+  offs.push(tr.onPeer((peer, what) => { if (what === 'leave') leave(peer, 'gone'); }));
+  // a guest's own toasts (backpack full, too hard, ...) go to that guest
+  offs.push(bus.on('toast', (p) => {
+    const a = bus.actor;
+    if (!a || a === HOST_ID || !p || typeof p.key !== 'string') return;
+    for (const g of guests.values()) if (g.pid === a) {
+      const t = now(); if (t - g.toastT > 1000) { g.toastT = t; g.toastN = 0; }
+      if (++g.toastN <= 4) send(g.peer, { t: 'toast', key: p.key, vars: p.vars && typeof p.vars === 'object' ? p.vars : undefined });
+    }
+  }));
+
+  function nextInput(g, body) {
+    while (g.q.length > JITTER_MAX) { const a = g.q.shift(); for (const k of EDGE_IN) if (a.inp[k]) g.q[0].inp[k] = true; stats.dropped++; }
+    if (g.q.length > 6) { const a = g.q.shift(); for (const k of EDGE_IN) if (a.inp[k]) g.q[0].inp[k] = true; }   // catching up: one input merged away per tick
+    const e = g.q.shift();
+    let inp;
+    if (e) { g.consumed = e.s; g.last = e.inp; inp = e.inp; }
+    else { inp = { ...g.last }; for (const k of EDGE_IN) inp[k] = false; }   // starved: the held keys go on, presses do not repeat
+    if (body && (inp.aim || inp.tapAim)) {
+      const a = clampAim(inp.aim, body), b2 = clampAim(inp.tapAim, body);
+      if (a.far || b2.far) { reject(g, 'reach'); inp = { ...inp, aim: a.aim, tapAim: b2.aim }; }
+    }
+    return inp;
+  }
+  function bodies() {
+    const st = opts.getState(), m = cur.mine;
+    return m.players.map((p) => {
+      const ctx = playerCtx(st, p.id), rt = p.rt && m.players[m.pi | 0] !== p ? p.rt : m;
+      return packBody(p, ctx.player.hotbar[ctx.player.sel], !!rt.lastUse);
+    });
+  }
+
+  function sendFrame() {
+    seq++; stats.frames++;
+    const m = cur.mine, st = opts.getState(), n = cur.ver.length, cells = [], full = [];
+    const nd = m.netDirty;
+    for (let k = 0; k < n; k++) if (nd[k]) { nd[k] = 0; diffChunk(k, cells, full); }
+    for (let j = 0; j < 4; j++) { const k = cur.sweep; cur.sweep = (cur.sweep + 1) % n; diffChunk(k, cells, full); }   // a slow full sweep catches a write that bypassed touch()
+    for (let k = 0; k < n && full.length < MAX_FULL_PER_FRAME; k++) {
+      if (cur.due[k] < 0 || cur.due[k] > tick) continue;
+      if (!full.some((f) => f[0] === k)) full.push([k, cur.ver[k], encodeChunk(m, k)]);
+      cur.left[k] = Math.max(0, cur.left[k] - 1); cur.due[k] = cur.left[k] ? tick + RESEND_NEXT : -1;
+    }
+    const w0 = cur.win, win = [w0]; for (let j = 0; j < WINDOW && j < n; j++) win.push(cur.ver[(w0 + j) % n]); cur.win = (w0 + WINDOW) % n;
+    const a = {}, me = {}; for (const g of guests.values()) { a[g.pid] = g.consumed; me[g.pid] = g.meV; }
+    const f = { t: 'f', ep, seq, tick, p: bodies(), a, me, w: win };
+    if (cells.length) f.c = cells;
+    if (full.length) f.fc = full;
+    if (seq % 2 === 0) f.kv = kvVersions();
+    const el = st.mine && st.mine.elevator ? st.mine.elevator : null, elJ = JSON.stringify(el);
+    if (el || elJ !== lastEl || seq % 8 === 0) f.el = el;
+    lastEl = elJ;
+    const ch = chargesDelta(m), chJ = JSON.stringify(ch);
+    if (ch.length || chJ !== lastCh || seq % 8 === 0) f.ch = ch;
+    lastCh = chJ;
+    send('*', f);
+    // answers to what each guest asked for
+    for (const g of guests.values()) {
+      if (g.needC.size) {
+        const l = [];
+        for (const k of g.needC) { if (l.length >= MAX_ASK_PER_FRAME) break; g.needC.delete(k); l.push([k, cur.ver[k], encodeChunk(m, k)]); }
+        send(g.peer, { t: 'ck', ep, l });
+      }
+      let nk = 0;
+      for (const k of g.needK) {
+        if (nk++ >= MAX_KV_PER_FRAME) break;
+        g.needK.delete(k);
+        if (k === 'me') send(g.peer, { t: 'me', ep, v: g.meV, d: JSON.parse(g.meJson) });
+        else { const e = kv.get(k); if (e) send(g.peer, { t: 'kv', ep, k, v: e.v, d: JSON.parse(e.json) }); }
+      }
+    }
+  }
+
+  function noticeMine() {
+    const m = opts.getMine();
+    if (!m) return false;
+    if (!cur) { adopt(m); refreshKv(true); return true; }
+    if (cur.mine === m && cur.mat.length === m.mat.length) return true;
+    ep++; adopt(m);                                 // a new mine, a level, or the mine grew: every guest re-joins
+    for (const g of guests.values()) { g.q.length = 0; g.lastSeq = 0; g.consumed = 0; g.last = IDLE; placeBody(g); }
+    for (const g of guests.values()) { g.welcomedAt = now(); welcome(g); }
+    return true;
+  }
+
+  /** Close the session: the guests are told (the world is the host's: saved by the caller), their bodies leave the mine. */
+  function close(reason = 'hostLeft') {
+    if (closed) return;
+    send('*', { t: 'bye', reason });
+    closed = true;
+    for (const peer of [...guests.keys()]) leave(peer, 'closed');
+    for (const off of offs) off();
+    if (cur && cur.mine) delete cur.mine.netDirty;
+    try { tr.close(); } catch (e) { /* gone */ }
+  }
+  function kick(pid, reason = 'kick') {
+    for (const g of guests.values()) if (g.pid === pid) { send(g.peer, { t: 'kick', reason }); kicked.add(g.peer); leave(g.peer, reason); return true; }
+    return false;
+  }
+
+  enableCashLog(opts.getState());
+
+  return {
+    get tick() { return tick; }, get seq() { return seq; }, get ep() { return ep; }, stats,
+    get guests() { return [...guests.values()].map((g) => ({ pid: g.pid, name: g.name, peer: g.peer, queued: g.q.length })); },
+    roster,
+    /**
+     * One 60 Hz tick: the host's own input (world-cell aim) plus every guest's next input through updateMine, then the frame (every FRAME_EVERY ticks).
+     * simulate = false (the host is on the map / behind a menu that stops its sim): no updateMine, the guests' inputs are dropped, frames still go out.
+     */
+    step(localInput, dt = 1 / 60, simulate = true) {
+      if (closed || !noticeMine()) return;
+      const st = opts.getState(), m = cur.mine;
+      if (simulate) {
+        const map = new Map([[HOST_ID, localInput || IDLE]]);
+        for (const g of guests.values()) { const i = playerIndex(m, g.pid); map.set(g.pid, nextInput(g, i >= 0 ? m.players[i] : null)); }
+        updateMine(m, st, map, dt);
+      } else for (const g of guests.values()) { if (g.q.length) { g.consumed = g.q[g.q.length - 1].s; g.last = g.q[g.q.length - 1].inp; g.q.length = 0; } }
+      tick++;
+      if (tick % KV_EVERY === 0) refreshKv(tick % FOG_EVERY === 0);
+      if (tick % FRAME_EVERY === 0) sendFrame();
+      if (tick % 60 === 0) { const t = now(); for (const g of [...guests.values()]) if (t - g.heard > GUEST_TIMEOUT_MS) leave(g.peer, 'timeout'); }
+    },
+    kick, close,
+  };
+}

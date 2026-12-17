@@ -42,6 +42,8 @@ export function touch(mine, x0, y0, x1, y1) {
   const cx0 = Math.max(0, Math.floor(x0 / CH)), cx1 = Math.min(mine.cx - 1, Math.floor(x1 / CH));
   const cy0 = Math.max(0, Math.floor(y0 / CH)), cy1 = Math.min(mine.cy - 1, Math.floor(y1 / CH));
   for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) mine.changed[cy * mine.cx + cx] = 1;
+  const nd = mine.netDirty;                 // multiplayer host (js/net/host.js): chunks to diff for the next frame; absent in single player
+  if (nd) for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) nd[cy * mine.cx + cx] = 1;
   const a = Math.max(0, Math.floor((x0 - 3) / CH)), b = Math.min(mine.cx - 1, Math.floor((x1 + 3) / CH));
   const c = Math.max(0, Math.floor((y0 - 3) / CH)), d = Math.min(mine.cy - 1, Math.floor((y1 + 3) / CH));
   for (let cy = c; cy <= d; cy++) for (let cx = a; cx <= b; cx++) mine.dirtyChunk[cy * mine.cx + cx] = 1;

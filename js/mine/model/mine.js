@@ -93,6 +93,7 @@ export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, un
   const rows = !lvl && genVersion >= 6;     // row-local generator: the mine can be deepened in place
   const mine = assemble(f, seed, boosts, { genVersion: lvl ? 5 : genVersion, genOpts: rows ? { seed: seed >>> 0, genVersion, boosts, unlocked, biome: f.biome, dev6: true, zones: f.zones || undefined, deposits: deposits || undefined, features: features || undefined } : null });
   mine.faults = !lvl && faults === true;   // fault seams (chunk 12): an overlay pinned per mine (state.mine.faults), the home mine only; the terrain is generated the same either way
+  mine.createArgs = JSON.parse(JSON.stringify({ seed, boosts, w, h, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier, plan, scale, faults }));   // what built this mine: a multiplayer guest builds the same terrain from it (js/net)
   return mine;
 }
 

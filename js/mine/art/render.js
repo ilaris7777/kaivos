@@ -337,6 +337,7 @@ export function createRenderer(canvas, mine) {
     drawEnergy(state, p, camX, camY, s);
   }
 
+  // (q.look: a multiplayer guest's stand-in { player: { hotbar, sel }, stats } for a body whose per-player state it does not hold, js/net/guest.js)
   // Other players (multiplayer placeholder): a coloured tag with the player's name (body.name, else its id) over the head, and a tint bar at the feet.
   const TAG_COL = ['#ffd75e', '#6ee0ff', '#ff8ad0', '#9dff7a'];
   function drawNameTags(local, camX, camY, s) {
@@ -695,7 +696,7 @@ export function createRenderer(canvas, mine) {
 
     drawElevator(camX, camY, s, vw);
     const others = mine.players && mine.players.length > 1;
-    if (others) for (const q of mine.players) if (q !== p) { drawHero(playerCtx(state, q.id).state, q, camX, camY, s, q.rt || {}); drawHookRope(q, camX, camY, s); }   // the other players behind the local one
+    if (others) for (const q of mine.players) if (q !== p) { drawHero(q.look || playerCtx(state, q.id).state, q, camX, camY, s, q.rt || {}); drawHookRope(q, camX, camY, s); }   // the other players behind the local one
     drawHero(state, p, camX, camY, s);
     if (chestOwned && mine.elevator) drawCabinChest(mine.elevator, camX, camY, s);   // in front of the hero: he stands in the middle of the cabin and would hide it
     particles.draw(ctx, camX, camY, s);

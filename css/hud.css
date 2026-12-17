@@ -131,3 +131,10 @@ html.reduced .lvl-timer.last { animation: none; }
 .lvl-cue.pop { animation: lvl-cue-pop .35s ease-out; }
 @keyframes lvl-cue-pop { from { transform: translate(-50%, -50%) scale(1.5); opacity: .3; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
 html.reduced .lvl-cue.pop { animation: none; }
+/* multiplayer panel (js/net/ui/netPanel.js) */
+.net-panel { position: absolute; left: calc(var(--sal, 0px) + 8px); bottom: calc(var(--sab, 0px) + 96px); width: min(280px, calc(100% - 16px)); padding: 8px 10px; pointer-events: auto; z-index: 4; font-size: 13px; opacity: .92; }
+.net-panel h3 { margin: 0 0 4px; font-size: 14px; color: var(--pink); }
+.net-panel ul { list-style: none; margin: 2px 0 6px; padding: 0; }
+.net-panel li { padding: 1px 0 1px 6px; overflow-wrap: anywhere; }
+.net-panel .net-head, .net-panel .net-sub { margin: 2px 0; }
+.net-panel .row { display: flex; gap: 6px; flex-wrap: wrap; }

@@ -68,6 +68,8 @@ export function createDebug(root, ctx) {
         const m = ctx.getMine(); if (!m) return;
         const x = Math.round(m.player.x); m.player.y = (m.surface ? m.surface[x] : 0) + Math.max(0, +depth.value) * 4; m.player.vx = m.player.vy = 0;
       })),
+      ctx.multiplayer ? h('p', { class: 'muted', text: t('net.dbg.title') }) : null,
+      ctx.multiplayer ? h('div', { class: 'row' }, btn('net.dbg.host', () => { if (ctx.multiplayer.host()) api.toggle(false); })) : null,   // js/net over BroadcastChannel: a second tab joins with ?mp=join
       h('div', { class: 'row' }, btn('ui.dbg.chunks', () => { showChunks = !showChunks; if (!showChunks) clearGrid(); }), btn('ui.close', () => api.toggle(false))));
     root.append(el);
   }

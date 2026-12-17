@@ -1,9 +1,10 @@
-// All player-visible Finnish text. Each package owns its own file (fi-mine.js, fi-shop.js, fi-map.js, fi-ui.js).
+// All player-visible Finnish text. Each package owns its own file (fi-mine.js, fi-shop.js, fi-map.js, fi-ui.js, fi-menu.js, fi-net.js).
 import mine from './fi-mine.js';
 import shop from './fi-shop.js';
 import map from './fi-map.js';
 import ui from './fi-ui.js';
 import menu from './fi-menu.js';
+import net from './fi-net.js';
 export default {
   // ---- materials
   'mat.soil': 'Multa', 'mat.sand': 'Hiekka', 'mat.clay': 'Savi', 'mat.gravel': 'Sora', 'mat.limestone': 'Kalkkikivi',
@@ -27,5 +28,5 @@ export default {
   'relic.cheapLadder': 'Puusepän vasara', 'relic.cheapLadder.desc': 'Tikkaat ja tasot vievät puolet vähemmän puuta.',
   'relic.climber': 'Kiipeilijän hanskat', 'relic.climber.desc': 'Kiipeät 20 % nopeammin.',
   'relic.twinBeacon': 'Kaksoiskide', 'relic.twinBeacon.desc': 'Voit pitää kahta majakkaa ja valita, kumpaan menet.',
-  ...mine, ...shop, ...map, ...ui, ...menu,
+  ...mine, ...shop, ...map, ...ui, ...menu, ...net,
 };

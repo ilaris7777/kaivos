@@ -19,6 +19,7 @@ import * as E from '../../shop/model/economy.js';
 import * as M from '../../shop/model/market.js';
 import { freeWeight, stackWeight } from './backpack.js';
 import { markSeen } from '../../shop/model/museum.js';
+import { spend } from '../../shared/cashLog.js';
 
 export const EVENT_LEVEL_KIND = 'event';
 /** Play time (ms) an event must still have to be entered (an event about to end is not worth the walk down). */
@@ -125,7 +126,7 @@ export function buyEventGood(state, key) {
   if (key === 'steps') { const r = E.buySteps(state, 1); return r.ok ? { ok: true, key, n: r.steps, price: r.cost } : r; }
   if (state.money + 1e-9 < g.price) return { ok: false, reason: 'money' };
   if (stackWeight(state, key, g.n) > freeWeight(state, key) + 1e-9) return { ok: false, reason: 'full' };
-  state.money = r2(state.money - g.price);
+  spend(state, g.price, 'item:' + key);
   state.backpack.items[key] = Math.round(((state.backpack.items[key] || 0) + g.n) * 1000) / 1000;
   markSeen(state, key);
   return { ok: true, key, n: g.n, price: g.price };

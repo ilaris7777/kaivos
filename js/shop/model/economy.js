@@ -10,6 +10,7 @@ import { unlockedFor } from '../../map/model/claims.js';
 import { contractDeal, consumeContract } from './contracts.js';
 import { museumBonus } from './museum.js';
 import { ELEV } from '../../mine/model/elevator.js';
+import { spend } from '../../shared/cashLog.js';
 
 export const STEP_PRICE = 10;
 export const STEPS_PER_PACK = 5;
@@ -248,7 +249,7 @@ export function canBuyUpgrade(state, line, picks = []) {
 export function buyUpgrade(state, line, picks = []) {
   const c = canBuyUpgrade(state, line, picks);
   if (!c.ok) return c;
-  state.money = r2(state.money - c.cost.money);
+  spend(state, c.cost.money, 'upgrade:' + line);
   for (const [id, n] of Object.entries(c.cost.mats)) takeAny(state, id, n, 'storage');
   c.cost.slots.forEach((sl, j) => takeAny(state, sl.options[c.picks[j]].id, sl.options[c.picks[j]].n, 'storage'));   // ONE mineral per slot, storage first, never below 0
   state.player.upgrades[line] = (state.player.upgrades[line] || 0) + 1;
@@ -290,7 +291,7 @@ export function buySteps(state, packs = 1) {
   const cost = STEP_PRICE * STEPS_PER_PACK * packs;
   if (!(packs >= 1)) return fail('count');
   if (state.money + EPS < cost) return fail('money');
-  state.money = r2(state.money - cost);
+  spend(state, cost, 'steps');
   state.player.steps += STEPS_PER_PACK * packs;
   return { ok: true, steps: STEPS_PER_PACK * packs, cost };
 }
@@ -299,7 +300,7 @@ function buyItem(state, key, price, n) {
   if (!(n >= 1)) return fail('count');
   const cost = price * n;
   if (state.money + EPS < cost) return fail('money');
-  state.money = r2(state.money - cost);
+  spend(state, cost, 'item:' + key);
   addTo(state.storage, key, n);
   return { ok: true, cost };
 }
@@ -314,7 +315,7 @@ export function buyBeacon(state) {
   const b = state.player.beacons;
   if (b.owned >= maxBeacons(state)) return fail('max');
   if (state.money + EPS < BEACON_PRICE) return fail('money');
-  state.money = r2(state.money - BEACON_PRICE);
+  spend(state, BEACON_PRICE, 'beacon');
   b.owned += 1;
   return { ok: true, owned: b.owned };
 }
@@ -330,7 +331,7 @@ export function canBuyElevator(state) {
 export function buyElevator(state) {
   const c = canBuyElevator(state);
   if (!c.ok) return c;
-  state.money = r2(state.money - ELEVATOR_PRICE.money);
+  spend(state, ELEVATOR_PRICE.money, 'elevator');
   takeAny(state, MAT_INDEX.iron, ELEVATOR_PRICE.iron, 'storage');
   takeAny(state, MAT_INDEX.copper, ELEVATOR_PRICE.copper, 'storage');
   if (!state.player.elevator) state.player.elevator = { owned: 0, chest: 0 };
@@ -352,7 +353,7 @@ export function buyElevChest(state) {
   const c = canBuyElevChest(state);
   if (!c.ok) return c;
   const P = ELEV_CHEST_PRICE;
-  state.money = r2(state.money - P.money);
+  spend(state, P.money, 'elevChest');
   takeAny(state, MAT_INDEX.iron, P.iron, 'storage');
   takeAny(state, MAT_INDEX.tin, P.tin, 'storage');
   takeAny(state, MAT_INDEX.silver, P.silver, 'storage');
@@ -438,7 +439,7 @@ export function canBuyTool(state, id) {
 export function buyTool(state, id) {
   const c = canBuyTool(state, id);
   if (!c.ok) return c;
-  state.money = r2(state.money - c.cost);
+  spend(state, c.cost, 'tool:' + id);
   if (!Array.isArray(state.player.owned)) state.player.owned = [];
   state.player.owned.push(id);
   const hb = state.player.hotbar, slot = hb.indexOf(null);
@@ -457,7 +458,7 @@ export function canBuyGadget(state, id) {
 export function buyGadget(state, id) {
   const c = canBuyGadget(state, id);
   if (!c.ok) return c;
-  state.money = r2(state.money - c.cost);
+  spend(state, c.cost, 'gadget:' + id);
   for (const [m, n] of Object.entries(c.mats)) takeAny(state, m, n, 'storage');
   if (!state.player.gadgets || typeof state.player.gadgets !== 'object') state.player.gadgets = {};
   state.player.gadgets[id] = true;
@@ -474,7 +475,7 @@ export function canBuySticks(state, n = 1) {
 export function buySticks(state, n = 1) {
   const c = canBuySticks(state, n);
   if (!c.ok) return c;
-  state.money = r2(state.money - c.cost);
+  spend(state, c.cost, 'item:dynamite');
   addTo(state.storage, 'dynamite', n);
   return { ok: true, cost: c.cost, sticks: stickCount(state) };
 }
