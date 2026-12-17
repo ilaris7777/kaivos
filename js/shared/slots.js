@@ -230,6 +230,28 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
         index.last = id; return true;
       });
     },
+    /** The stored blob of a slot (save:<id>, else its .bak), or null. For the export file. */
+    async readRaw(id) { if (typeof id !== 'string' || !ID_RE.test(id)) return null; const r = await readSave(id); return r ? r.raw : null; },
+    /**
+     * An imported save (saveFile.parseImport) as a NEW slot: the blob is written first, then the card (a card never lacks its data). A name already in use
+     * gets " (2)", " (3)"... Throws 'full' at 8 visible slots. The last played slot stays as it was. Returns the meta.
+     */
+    importSlot({ raw, name, state }) {
+      return queue(async () => {
+        const { index } = await loadIndex();
+        if (visible(index).length >= MAX_SLOTS) throw new Error('full');
+        if (typeof raw !== 'string' || !raw) throw new Error('bad save');
+        const id = await freeIn(index);
+        await storage.set(slotKey(id), raw);
+        const base = sanitizeName(name) || defaultName(index.list);
+        let nm = base; for (let n = 2; index.list.some((m) => m.name === nm); n++) nm = sanitizeName(base.slice(0, NAME_MAX - 5) + ' (' + n + ')');
+        const t = now(), meta = sanitizeMeta({ id, name: nm, created: t, updated: t, bytes: raw.length, ...metaFromState(state) }, t);
+        index.list.push(meta);
+        if (!index.last) index.last = id;
+        await writeIndex(index);
+        return meta;
+      });
+    },
     setLast(id) { return mutate(async (index) => { if (index.list.some((m) => m.id === id)) index.last = id; }); },
     /**
      * Delete a slot, deferred: nothing is removed from storage until the undo window ends. The slot is hidden at once.

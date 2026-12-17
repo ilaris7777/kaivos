@@ -150,3 +150,12 @@ test('observer: landing, steps, ladder, hook, jam, and the hold-tool loop with a
   assert.equal(o.step({ ...P, holding: true }, 'pickaxe', 0.016).loop, null);   // other tools never hum
   assert.equal(o.step({ ...P, holding: true }, 'drill', 0.016, false).loop, null);   // behind a menu
 });
+
+test('timed-level sounds (0.43) exist, and the 10-s tick can never chatter', () => {
+  for (const id of ['tick', 'count', 'go', 'enter', 'timeUp', 'fanfare']) assert.equal(typeof SOUNDS[id].play, 'function', id);
+  const { s, tick } = mk(); s.unlock(); tick(10);
+  return Promise.resolve().then(() => {
+    let n = 0; for (let i = 0; i < 20; i++) { if (s.play('tick')) n++; tick(50); }   // 20 triggers in 1 s
+    assert.ok(n >= 2 && n <= 3, 'tick plays at most once per 400 ms, got ' + n);
+  });
+});

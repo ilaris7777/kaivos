@@ -44,5 +44,13 @@ export const SOUNDS = {
   build:     { win: 120, max: 2, dur: 0.25, play: (e, o) => { tone(e, { f0: V(e, 200, 0.06), f1: 130, dur: 0.09, gain: G(e, o, 0.45), type: 'triangle', lp: 700 }); noise(e, { type: 'lowpass', f0: 600, dur: 0.05, gain: G(e, o, 0.15) }); } },
   bridge:    { win: 600, max: 1, dur: 1.3, play: (e, o) => { for (let i = 0; i < 3; i++) tone(e, { f0: V(e, 190, 0.06), f1: 125, dur: 0.09, gain: G(e, o, 0.4), type: 'triangle', lp: 700, delay: i * 0.12 }); tone(e, { f0: 659, dur: 0.6, gain: G(e, o, 0.1), delay: 0.4 }); tone(e, { f0: 988, dur: 0.8, gain: G(e, o, 0.1), delay: 0.5 }); } },
   scan:      { win: 400, max: 1, dur: 0.7, play: (e, o) => { tone(e, { f0: 440, dur: 0.6, gain: G(e, o, 0.1) }); } },
+  // timed levels (0.43): the last-10-s tick is a soft wooden tock (it repeats 10 times, so it stays dull and quiet); the cache countdown "3 - 2 - 1" is a soft
+  // sine beep and "Kaiva!" a higher two-note one; entering a level is a low airy whoosh with one soft note; the clock running out two falling notes; an emptied cache three rising ones
+  tick:      { win: 400, max: 1, dur: 0.06, play: (e, o) => tone(e, { f0: V(e, 1150, 0.02), f1: 900, dur: 0.04, gain: G(e, o, 0.07), type: 'triangle', lp: 1800 }) },
+  count:     { win: 400, max: 1, dur: 0.2, play: (e, o) => tone(e, { f0: 523, dur: 0.16, gain: G(e, o, 0.1), attack: 0.006 }) },
+  go:        { win: 400, max: 1, dur: 0.45, play: (e, o) => { tone(e, { f0: 659, dur: 0.14, gain: G(e, o, 0.1) }); tone(e, { f0: 988, dur: 0.3, gain: G(e, o, 0.1), delay: 0.1 }); } },
+  enter:     { win: 800, max: 1, dur: 0.6, play: (e, o) => { noise(e, { type: 'bandpass', f0: 900, f1: 300, q: 0.7, dur: 0.45, gain: G(e, o, 0.05), attack: 0.12 }); tone(e, { f0: 392, dur: 0.5, gain: G(e, o, 0.06), attack: 0.03, delay: 0.12 }); } },
+  timeUp:    { win: 800, max: 1, dur: 0.7, play: (e, o) => { tone(e, { f0: 523, dur: 0.22, gain: G(e, o, 0.12), type: 'triangle', lp: 1500 }); tone(e, { f0: 392, dur: 0.45, gain: G(e, o, 0.12), type: 'triangle', lp: 1500, delay: 0.2 }); } },
+  fanfare:   { win: 800, max: 1, dur: 0.9, play: (e, o) => { [523, 659, 784].forEach((f, i) => tone(e, { f0: f, dur: i === 2 ? 0.55 : 0.18, gain: G(e, o, 0.1), type: 'triangle', lp: 2500, delay: i * 0.1 })); } },
   click:     { win: 60, max: 1, dur: 0.05, play: (e, o) => tone(e, { f0: V(e, 880, 0.05), f1: 700, dur: 0.03, gain: G(e, o, 0.05) }) },
 };

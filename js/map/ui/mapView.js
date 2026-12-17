@@ -935,6 +935,7 @@ export function openMap(root, ctx) {
       } else if (e.type === 'cache') {
         const res = claimCache(state, e.q, e.r);
         if (!res.ok) continue;
+        bus.emit('sfx', { id: res.upgraded ? 'upgrade' : 'claim' });
         const nm = t(GEAR[res.kind][res.tier - 1]);
         popQueue.push({ kind: t('map.pop.cache'), title: t('map.cache') + ' · ' + t('map.cache.' + res.kind), color: QUALITY_COLOR[gearQuality(res.tier)], lines: [{ text: t(res.upgraded ? 'map.pop.cacheGot' : 'map.pop.cacheHave', { name: nm, n: res.tier }), cls: res.upgraded ? 'new' : '' }].concat(res.upgraded ? [{ text: t('map.cacheInfo', { kind: t('gear.kind.' + res.kind) }) }] : []), note: t('map.pop.cacheNote') });
         if (res.upgraded) toast(t('map.cache.toast', { name: nm }));

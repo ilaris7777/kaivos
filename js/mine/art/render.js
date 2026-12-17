@@ -362,7 +362,9 @@ export function createRenderer(canvas, mine) {
   }
 
   // ---- depth darkness + helmet lamp, sparkles and glow on silver / quartz / gold / garnet
-  let dark = null, dctx = null;
+  // Perf (0.43): the layer is rebuilt only when something it shows moved (camera row, lamp position in 1/8 dark px, reach, size); a still or sideways-scrolling
+  // frame just draws it again. The 7 gradient stops are built only on a rebuild (they were 7 new strings and a new gradient every frame).
+  let dark = null, dctx = null, darkKey = '';
   const ambAt = (depthM) => depthM <= 5 ? 1 : Math.max(0.32, 1 - 0.045 * (depthM - 5) / 10);
   function drawLight(p, camX, camY, s, vw, vh, reach = 28) {
     const viewDepth = (camY + vh - SURFACE_ROW) / 4;
@@ -370,24 +372,29 @@ export function createRenderer(canvas, mine) {
     const DW = Math.max(8, Math.ceil(vw / 2)), DH = Math.max(8, Math.ceil(vh / 2));     // 1 px = 2 cells, smoothed when scaled
     if (!dark || dark.width !== DW || dark.height !== DH) {
       dark = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(DW, DH) : Object.assign(document.createElement('canvas'), { width: DW, height: DH });
-      dctx = dark.getContext('2d');
+      dctx = dark.getContext('2d'); darkKey = '';
     }
-    dctx.globalCompositeOperation = 'source-over';
-    dctx.clearRect(0, 0, DW, DH);
-    const g = dctx.createLinearGradient(0, 0, 0, DH);
-    for (let k = 0; k <= 6; k++) {
-      const wy = camY + vh * k / 6, dm = (wy - SURFACE_ROW) / 4;
-      const a = dm <= 0 ? 0 : 1 - ambAt(dm), cool = Math.min(0.3, 0.02 * Math.max(0, dm) / 10);
-      g.addColorStop(k / 6, `rgba(${Math.round(10 + 20 * cool)},${Math.round(8 + 26 * cool)},${Math.round(20 + 36 * cool)},${(a + cool * 0.5).toFixed(3)})`);
-    }
-    dctx.fillStyle = g; dctx.fillRect(0, 0, DW, DH);
-    // lamp: cut a soft hole in the darkness, pushed a little in the facing direction
-    const lx = (p.x + p.facing * 3 - camX) / 2, ly = (p.y - 7 - camY) / 2;
+    const cy = Math.round(camY * 8) / 8;                                 // 1/8 cell: well under a device pixel at every zoom
+    const lx = Math.round((p.x + p.facing * 3 - camX) * 4) / 8, ly = Math.round((p.y - 7 - camY) * 4) / 8;   // lamp centre in dark px (1/8 px steps)
     const LR = 34 * reach / 28;                     // Valokeila (chunk 10): the lit hole grows with the lamp's ray reach (34 cells at the base 28)
-    const lg = dctx.createRadialGradient(lx, ly, 0, lx, ly, LR / 2);
-    lg.addColorStop(0, 'rgba(0,0,0,1)'); lg.addColorStop(14 / 34, 'rgba(0,0,0,0.92)'); lg.addColorStop(1, 'rgba(0,0,0,0)');
-    dctx.globalCompositeOperation = 'destination-out';
-    dctx.fillStyle = lg; dctx.fillRect(0, 0, DW, DH);
+    const key = cy + '|' + vh + '|' + lx + '|' + ly + '|' + LR;
+    if (key !== darkKey) {
+      darkKey = key;
+      dctx.globalCompositeOperation = 'source-over';
+      dctx.clearRect(0, 0, DW, DH);
+      const g = dctx.createLinearGradient(0, 0, 0, DH);
+      for (let k = 0; k <= 6; k++) {
+        const wy = cy + vh * k / 6, dm = (wy - SURFACE_ROW) / 4;
+        const a = dm <= 0 ? 0 : 1 - ambAt(dm), cool = Math.min(0.3, 0.02 * Math.max(0, dm) / 10);
+        g.addColorStop(k / 6, `rgba(${Math.round(10 + 20 * cool)},${Math.round(8 + 26 * cool)},${Math.round(20 + 36 * cool)},${(a + cool * 0.5).toFixed(3)})`);
+      }
+      dctx.fillStyle = g; dctx.fillRect(0, 0, DW, DH);
+      // lamp: cut a soft hole in the darkness, pushed a little in the facing direction
+      const lg = dctx.createRadialGradient(lx, ly, 0, lx, ly, LR / 2);
+      lg.addColorStop(0, 'rgba(0,0,0,1)'); lg.addColorStop(14 / 34, 'rgba(0,0,0,0.92)'); lg.addColorStop(1, 'rgba(0,0,0,0)');
+      dctx.globalCompositeOperation = 'destination-out';
+      dctx.fillStyle = lg; dctx.fillRect(0, 0, DW, DH);
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(dark, 0, 0, DW, DH, 0, 0, DW * 2 * s, DH * 2 * s);
     ctx.imageSmoothingEnabled = false;
@@ -564,12 +571,14 @@ export function createRenderer(canvas, mine) {
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    const sg = ctx.createLinearGradient(0, Math.round((-camY) * s), 0, Math.round((SURFACE_ROW - camY) * s));
-    sg.addColorStop(0, look.sky[0]); sg.addColorStop(1, look.sky[1]);
     // the sky shows only above the highest surface cell (sky cells are transparent in the chunks; everything below is opaque rock / back wall / edge ground)
     if (skyOf !== mine.surface) { skyOf = mine.surface; skyRow = 0; for (let i = 0; i < mine.surface.length; i++) skyRow = Math.max(skyRow, mine.surface[i]); }
     const skyH = Math.min(chh, Math.max(0, Math.ceil((skyRow + 2 - camY) * s)));
-    if (skyH > 0) { ctx.fillStyle = sg; ctx.fillRect(0, 0, cw, skyH); }
+    if (skyH > 0) {                                  // (the gradient only when the sky shows: deep in the mine it was a wasted object per frame)
+      const sg = ctx.createLinearGradient(0, Math.round((-camY) * s), 0, Math.round((SURFACE_ROW - camY) * s));
+      sg.addColorStop(0, look.sky[0]); sg.addColorStop(1, look.sky[1]);
+      ctx.fillStyle = sg; ctx.fillRect(0, 0, cw, skyH);
+    }
 
     if (camY + vh > mine.h) {      // below the bedrock floor: fade to black
       const t = Math.round((mine.h - camY) * s), bg = ctx.createLinearGradient(0, t, 0, t + 12 * s);

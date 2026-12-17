@@ -317,6 +317,7 @@ async function enterLevel(kind, q, r, opts) {
   makeRenderer();
   lm.cam.snap = true;
   toast(L.enterToast, kind === 'event' ? { name: t('map.event.name.' + state.level.theme) } : undefined);
+  bus.emit('sfx', { id: 'enter' });
   save();                                         // a cache is used up on disk before its clock starts (the 3-second countdown)
   return true;
 }
@@ -363,6 +364,8 @@ function exitLevel(opts = {}) {
   makeRenderer();
   if (levelTimer) { levelTimer.update(null); levelTimer.cue(null); }
   if (!wasHoard) toast(opts.reason === 'expired' ? 'mine.event.expired' : L.leftToast);
+  if (opts.reason === 'expired' || opts.reason === 'time') bus.emit('sfx', { id: 'timeUp' });   // the clock ran out
+  else if (opts.reason === 'empty') bus.emit('sfx', { id: 'fanfare' });                         // every seeded cell of the cache dug
   showMap();                                   // the same hex; Kotikaivos returns to the home mine where it was left
   if (hk) { save(); showHoardResult(hk); }     // "Kätkön saalis" over the map
   return true;
@@ -525,7 +528,7 @@ function frame(now) {
       const hoard = !!homeMine && mine.kind === 'hoard', ls = homeMine ? (hoard ? hoardSecondsLeft(state) : levelSecondsLeft(state)) : null;
       levelTimer.update(ls, ls == null ? '' : hoard ? t('mine.hoard.timer') : t('map.event.name.' + state.level.theme));
       const cd = hoard ? countdownShown(state) : null;
-      levelTimer.cue(cd == null ? null : cd > 0 ? String(cd) : t('mine.hoard.go'));
+      levelTimer.cue(cd == null ? null : cd > 0 ? String(cd) : t('mine.hoard.go'), cd > 0 ? 'count' : 'go');
     }
   }
   if (audio) audio.frame(dt, state.scene === 'mine' && !overlay && !regenerating);
@@ -544,10 +547,12 @@ function menuSettingsPanel(storage, getDevice, setDevice) {
       setBindings() {},
     };
     const persist = () => { const d = pickDevice(s); setDevice(d); writeDeviceSettings(storage, d).catch((e) => console.error(e)); };
+    const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); h.close(); } };   // Esc closes it like Takaisin (a key being captured for rebinding never gets here)
+    document.addEventListener('keydown', esc, true);
     const h = openSettings(overlayRoot, { state: { settings: s }, input: stub, deviceOnly: true, titleKey: 'menu.settings',
       onChange: (key) => { if (key === 'reducedMotion') document.documentElement.classList.toggle('reduced', s.reducedMotion); persist(); },
       onSave: async () => { persist(); },
-      onClose: () => { persist(); overlayRoot.replaceChildren(); onClose(); } });
+      onClose: () => { document.removeEventListener('keydown', esc, true); persist(); overlayRoot.replaceChildren(); onClose(); } });
     return h;
   };
 }

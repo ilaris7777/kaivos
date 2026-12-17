@@ -1,7 +1,7 @@
 // Level clock HUD (phase 5, chunk 11; reused by the mineral cache of chunk 11b): a countdown "m:ss" with a label, top centre. The last TICK_LAST_S seconds turn red,
 // tick once a second (a short click) and pulse; the pulse is off with reduced motion (html.reduced). The time always stands in text, never colour alone.
 // createLevelTimer(root, { tickFrom = 10, sound = true }) -> { update(seconds | null, label), cue(text | null), destroy() }. update(null) hides it.
-// cue(text): a big centred word over the level (the mineral cache's "3 – 2 – 1 – Kaiva!"); null hides it.
+// cue(text, sfx): a big centred word over the level (the mineral cache's "3 – 2 – 1 – Kaiva!"); null hides it.
 import { h } from '../../shared/dom.js';
 import { bus } from '../../shared/bus.js';
 
@@ -23,19 +23,19 @@ export function createLevelTimer(root, opts = {}) {
       const s = Math.max(0, Math.ceil(sec));
       if (s === lastS) return;
       const last = s <= tickFrom;
-      if (sound && last && s > 0 && lastS > s) bus.emit('sfx', { id: 'click' });   // one tick per second in the last seconds (not on the first frame)
+      if (sound && last && s > 0 && lastS > s) bus.emit('sfx', { id: 'tick' });   // one tick per second in the last seconds (not on the first frame)
       lastS = s;
       time.textContent = clockText(s);
       box.classList.toggle('last', last);
       box.setAttribute('aria-label', (text ? text + ' ' : '') + clockText(s));
     },
-    cue(text) {
+    cue(text, sfx = 'count') {         // sfx: the sound of this cue ('count' for "3 - 2 - 1", 'go' for "Kaiva!")
       if (text === lastCue) return;
       lastCue = text;
       if (text == null) { cueEl.hidden = true; return; }
       cueEl.hidden = false; cueEl.textContent = text;
       cueEl.classList.remove('pop'); void cueEl.offsetWidth; cueEl.classList.add('pop');   // restart the pop animation (none with reduced motion)
-      if (sound) bus.emit('sfx', { id: 'click' });
+      if (sound && sfx) bus.emit('sfx', { id: sfx });
     },
     get el() { return box; },
     destroy() { box.remove(); cueEl.remove(); },

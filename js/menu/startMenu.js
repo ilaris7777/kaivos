@@ -1,10 +1,12 @@
-// Start menu (aloitusvalikko): Jatka, Pelit, Uusi peli, Moninpeli (desktop, "Tulossa"), Asetukset; the slot list with rename / delete (8-s undo) and the new-game form.
+// Start menu (aloitusvalikko): Jatka, Pelit, Uusi peli, Moninpeli (desktop, "Tulossa"), Asetukset; the slot list with rename / delete (8-s undo), export to a file and
+// import from one (0.43, js/shared/saveFile.js), and the new-game form.
 // DOM only; the slot storage is the injected manager (shared/slots.js). Keyboard: Enter / Space = Jatka, arrows move between buttons, Esc goes back.
 // openStartMenu(root, ctx) -> Promise of { kind: 'play', id } | { kind: 'new', name, seed, mapVersion }. ctx: { slots, desktop, notice, openSettings(onClose), defaultSeed() }
 import { h } from '../shared/dom.js';
 import { t } from '../shared/i18n.js';
 import { MAX_SLOTS, UNDO_MS, NAME_MAX, defaultName, sanitizeName } from '../shared/slots.js';
 import { hash32 } from '../shared/rng.js';
+import { parseImport, exportText, exportFileName, IMPORT_MAX_CHARS } from '../shared/saveFile.js';
 
 export const QUOTA_WARN_CHARS = 2500000;   // the localStorage fallback holds about 5 million characters in all (UTF-16: the real limit is in bytes, so warn at half)
 /** Used characters: the real localStorage content when the data lives there, else every slot twice (blob + .bak) plus the legacy keys. */
@@ -49,7 +51,7 @@ function mapIcon(version) {                // 1 classic: mountains, 2 Saaristo: 
 export function openStartMenu(root, ctx) {
   const { slots } = ctx;
   return new Promise((resolve) => {
-    let view = 'main', modal = false, finished = false, warnQuota = 0, noticeText = ctx.notice || '';
+    let view = 'main', modal = false, finished = false, warnQuota = 0, noticeText = ctx.notice || '', infoText = '';
     const blocked = () => !!(ctx.legacyBlocked && ctx.legacyBlocked());   // the legacy copy failed: a new game stays off until it is resolved
     let data = { last: null, list: [] };
     const undoToasts = h('div', { class: 'mn-toasts', 'aria-live': 'polite' });
@@ -64,10 +66,11 @@ export function openStartMenu(root, ctx) {
       try { data = await slots.listSlots(); const used = estimateChars({ total: await slots.totalBytes(), ...(ctx.usage ? await ctx.usage() : {}) }); warnQuota = used > QUOTA_WARN_CHARS ? used : 0; }
       catch (e) { console.error(e); noticeText = t('menu.err.storage', { msg: e && e.message ? e.message : String(e) }); }
     }
-    const setView = async (v, focusSel) => { view = v; await refresh(); render(); focusFirst(focusSel); };
+    const setView = async (v, focusSel) => { view = v; infoText = ''; await refresh(); render(); focusFirst(focusSel); };
 
     function notices() {
       return [noticeText ? h('p', { class: 'mn-warn', role: 'alert', text: noticeText }) : null,
+        infoText ? h('p', { class: 'mn-info', role: 'status', text: infoText }) : null,
         warnQuota ? h('p', { class: 'mn-warn', role: 'status', text: t('menu.warn.quota', { n: Math.round(warnQuota / 1000) }) }) : null];
     }
 
@@ -75,6 +78,37 @@ export function openStartMenu(root, ctx) {
       const r = ctx.retryLegacy ? await ctx.retryLegacy() : { notice: '' };
       noticeText = (r && r.notice) || ''; await refresh(); render(); focusFirst();
     }
+    // ---- export / import (a backup file): export downloads the stored blob of a slot; import reads a file into a NEW slot (validated + migrated on a copy first)
+    const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-hidden': 'true', tabindex: '-1', 'data-act': 'import-file' });
+    fileIn.addEventListener('change', async () => {
+      const f = fileIn.files && fileIn.files[0]; fileIn.value = '';
+      if (!f) return;
+      noticeText = ''; infoText = '';
+      let r;
+      if (f.size > IMPORT_MAX_CHARS * 2) r = { ok: false, reason: 'size' };
+      else { try { r = parseImport(await f.text()); } catch (e) { r = { ok: false, reason: 'json' }; } }
+      if (r.ok) {
+        try { const meta = await slots.importSlot(r); infoText = t('menu.import.done', { name: meta.name }); await refresh(); view = 'games'; render(); focusFirst('[data-id="' + meta.id + '"] [data-act="play"]'); return; }
+        catch (e) { console.error(e); noticeText = e && e.message === 'full' ? t('menu.import.full') : /quota/i.test(String(e && (e.name + e.message))) ? t('menu.warn.quotaErr') : t('menu.import.err.write'); }
+      } else noticeText = t('menu.import.err.' + r.reason);
+      await refresh(); render(); focusFirst('[data-act="import"]');
+    });
+    const pickImport = () => { fileIn.click(); };
+    async function doExport(m) {
+      noticeText = ''; infoText = '';
+      try {
+        const raw = await slots.readRaw(m.id);
+        if (!raw) throw new Error('missing');
+        const blob = new Blob([exportText(raw, m.name)], { type: 'application/json' }), url = URL.createObjectURL(blob);
+        const a = h('a', { href: url, download: exportFileName(m.name), hidden: true });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        infoText = t('menu.export.done', { name: m.name });
+      } catch (e) { console.error(e); noticeText = t('menu.export.err'); }
+      render(); focusFirst('[data-id="' + m.id + '"] [data-act="export"]');
+    }
+    const importBtn = (cls) => h('button', { class: 'btn ' + cls, type: 'button', 'data-act': 'import', title: t('menu.import.tip'), text: t('menu.import'), onclick: pickImport });
+
     // ---- main
     function renderMain() {
       const m = lastMeta(), nav = [];
@@ -94,6 +128,7 @@ export function openStartMenu(root, ctx) {
           ctx.desktop ? h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', disabled: true, 'aria-disabled': 'true' }, t('menu.multi'), h('span', { class: 'mn-soon', text: ' – ' + t('menu.soon') })) : null,
           h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'settings', text: t('menu.settings'), onclick: openSettings }),
           ...nav),
+        h('div', { class: 'mn-row mn-tools' }, importBtn('small')),
         m ? h('p', { class: 'note mn-hint', text: t('menu.hint') }) : null,
       ];
     }
@@ -122,11 +157,12 @@ export function openStartMenu(root, ctx) {
           h('div', { class: 'mn-actions' },
             h('button', { class: 'btn small pink', type: 'button', text: t('menu.play'), 'data-act': 'play', onclick: () => play(m.id) }),
             renameBtn,
+            h('button', { class: 'btn small', type: 'button', text: t('menu.export'), title: t('menu.export.tip'), 'data-act': 'export', onclick: () => doExport(m) }),
             h('button', { class: 'btn small', type: 'button', text: t('menu.delete'), 'data-act': 'delete', onclick: () => askDelete(m) }))));
     }
     function renderGames() {
       return [
-        h('div', { class: 'overlay-head' }, h('h2', { text: t('menu.games') }), h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => setView('main') })),
+        h('div', { class: 'overlay-head' }, h('h2', { text: t('menu.games') }), h('div', { class: 'mn-row' }, importBtn(''), h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => setView('main') }))),
         ...notices(),
         data.list.length ? h('ul', { class: 'mn-cards' }, data.list.map(card)) : h('p', { class: 'muted', text: t('menu.noGames') }),
       ];
@@ -203,6 +239,7 @@ export function openStartMenu(root, ctx) {
       }
     }
     document.addEventListener('keydown', onKey, true);
+    wrap.append(fileIn);
     root.replaceChildren(wrap);
     (async () => { await refresh(); render(); focusFirst(); })();
   });

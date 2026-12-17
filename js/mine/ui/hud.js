@@ -42,7 +42,11 @@ export function depthM(mine) {
 /** The depth text: exact with the depth gauge, otherwise rounded to CLIMATE.roundM metres ("~40 m"; "pinnalla" under half of that). */
 export const depthText = (dm, gauge) => (gauge ? t('ui.depth', { n: Math.floor(dm) }) : dm < CLIMATE.roundM / 2 ? t('ui.depthSurface') : t('ui.depthApprox', { n: Math.round(dm / CLIMATE.roundM) * CLIMATE.roundM }));
 export function fmtAmount(n) { return fmtPickupAmount(n); }
-export function fmtMoney(n) { return Math.floor(n).toLocaleString('fi-FI'); }
+let moneyFmt = null;      // one shared formatter: toLocaleString builds a new one per call (it showed up in the per-frame profile)
+export function fmtMoney(n) {
+  if (!moneyFmt) { try { moneyFmt = new Intl.NumberFormat('fi-FI'); } catch (e) { moneyFmt = { format: (v) => String(v) }; } }
+  return moneyFmt.format(Math.floor(n));
+}
 
 // ---- pixel icons drawn on small canvases ----
 const ICONS = {
@@ -141,7 +145,7 @@ export function createHud(root, ctx) {
   const scanBtn = h('button', { class: 'scan-btn', type: 'button', hidden: true, 'aria-label': t('ui.btn.scanAria'), title: t('ui.btn.scan'), onclick: (e) => { ctx.trigger('scan'); e.currentTarget.blur(); } }, h('span', { class: 'scan-ic' }, makeIcon('radar')), scanKey, scanCd);
   root.replaceChildren(vignette, coldVig, top, toasts, popups, ctxBtn, storeBtn, relBtn, scanBtn, hotbar);
 
-  const last = { heat: '', heatVis: false, vig: '', cvig: '', money: '', depth: '', steps: '', bar: '', fill: '', ctx: '', sel: -1, narrow: null };
+  const last = { heat: '', heatVis: false, vig: '', cvig: '', money: '', moneyN: null, depth: '', steps: '', stepsN: null, bar: '', fill: '', ctx: '', sel: -1, narrow: null };
   const set = (key, el, v) => { if (last[key] !== v) { last[key] = v; el.textContent = v; } };
 
   // ---- toasts and pickup popups ----
@@ -223,13 +227,14 @@ export function createHud(root, ctx) {
   return {
     // near: 'shop' | 'chest' | 'beacon' | 'museum' | 'elevator' | 'elevChest' | null
     update(state, mine, near, store) {
-      set('money', money, t('ui.money', { n: fmtMoney(state.money) }));
+      const mn = Math.floor(state.money);
+      if (last.moneyN !== mn) { last.moneyN = mn; set('money', money, t('ui.money', { n: fmtMoney(mn) })); }   // the text only when the sum changed
       const lvl = isLevelMine(mine), bio = (mine && mine.biome) || state.mine.biome;   // a level shows its own rock's biome
       const gauge = ownsGadget(state, 'depthGauge'), dm = depthM(mine);   // without the gauge the depth is rounded to 10 m: "~40 m"
       set('depth', depth, depthText(dm, gauge) + (lvl ? ' ⛏' : bio && bio !== 'home' ? ' · ' + t('mine.biome.' + bio) : ''));
       const hn = mine && mine.treasure ? chamberHint(state.mine.chamber, mine) : null, hk = hn ? (gauge ? hn.depth : 'v') + '|' + hn.side : '';
       if (last.hint !== hk) { last.hint = hk; hint.hidden = !hn; if (hn) { if (gauge) { hint.textContent = t(hn.side === 'west' ? 'mine.treasure.hintW' : hn.side === 'east' ? 'mine.treasure.hintE' : 'mine.treasure.hint', { n: hn.depth }); hint.title = t(hn.side === 'west' ? 'mine.treasure.hintWLong' : hn.side === 'east' ? 'mine.treasure.hintELong' : 'mine.treasure.hintLong', { n: hn.depth }); } else { hint.textContent = hint.title = t(hn.side === 'west' ? 'mine.treasure.hintVagueW' : hn.side === 'east' ? 'mine.treasure.hintVagueE' : 'mine.treasure.hintVague'); } hint.setAttribute('aria-label', hint.title); } }
-      set('steps', steps, t('ui.steps', { n: state.player.steps }));
+      if (last.stepsN !== state.player.steps) { last.stepsN = state.player.steps; set('steps', steps, t('ui.steps', { n: state.player.steps })); }
       const bs = { ...backpackStats(state), pouch: pouchSize(state) };
       const nums = t('ui.packNums', { w: Math.round(bs.weight), max: Math.round(bs.max) }) + (bs.pouch > 0 ? ' ' + t('ui.packPouch', { n: Math.round(bs.pouch) }) : '');
       set('bar', barText, nums);

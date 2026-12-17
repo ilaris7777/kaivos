@@ -11,6 +11,8 @@
 .mn-soon { font-size: 14px; color: var(--muted); }
 .mn-hint { text-align: center; color: var(--muted); font-size: 13px; margin: 12px 0 0; }
 .mn-warn { background: #5a2a2a; border: 2px solid #ff8c8c; border-radius: 10px; padding: 8px 12px; margin: 8px 0; }
+.mn-info { background: #24452f; border: 2px solid #8fd4a0; border-radius: 10px; padding: 8px 12px; margin: 8px 0; }
+.mn-tools { justify-content: center; margin-top: 10px; }
 .mn-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .mn-card { display: flex; gap: 12px; background: var(--plum2); border-radius: 12px; padding: 10px 12px; }
 .mn-icon { flex: none; border-radius: 6px; margin-top: 2px; }
