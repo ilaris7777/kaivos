@@ -10,6 +10,12 @@ const V17 = 'save.v17';   // V17: one-time copy of the raw pre-v18 save (rollbac
 // slot: the active slot id ('s1' by default; null = none chosen yet, saving then fails). slots (optional): the slot manager; every save refreshes that slot's meta in the index.
 export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
   let chain = Promise.resolve();
+  // The global 'save.v17' rollback copy belongs to the old single save only: with a slot manager it is written just for a slot copied from it (migratedFrom 'save'),
+  // never for an imported old file (that would pin a stranger's save as the rollback copy). Without a manager (tests, the pre-slot saver) every slot counts.
+  async function isLegacySlot(id) {
+    if (!slots) return true;
+    try { const { list } = await slots.listSlots(); const m = list.find((x) => x.id === id); return !!(m && m.migratedFrom === 'save'); } catch (e) { return false; }
+  }
   // stateJson and delta are snapshotted synchronously by save(), before any await.
   async function doSave(id, stateJson, delta, fresh) {
     const KEY = slotKey(id), BAK = bakKey(id);
@@ -43,7 +49,7 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
         if (!raw) continue;
         try {
           const saved = JSON.parse(raw);
-          if ((saved.v | 0) < 18) { try { if (!(await storage.get(V17))) await storage.set(V17, raw); } catch (e) { /* the copy is a bonus: loading goes on */ } }   // the v18 save will overwrite 'save' and 'save.bak'
+          if ((saved.v | 0) < 18 && await isLegacySlot(slot)) { try { if (!(await storage.get(V17))) await storage.set(V17, raw); } catch (e) { /* the copy is a bonus: loading goes on */ } }   // the v18 save will overwrite 'save' and 'save.bak'
           return { state: migrate(saved), mineDelta: saved.mineDelta || null };
         } catch (e) { /* try backup */ }
       }

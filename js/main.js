@@ -317,7 +317,7 @@ async function enterLevel(kind, q, r, opts) {
   makeRenderer();
   lm.cam.snap = true;
   toast(L.enterToast, kind === 'event' ? { name: t('map.event.name.' + state.level.theme) } : undefined);
-  bus.emit('sfx', { id: 'enter' });
+  if (kind !== 'hoard') bus.emit('sfx', { id: 'enter' });   // a cache opens with its own "3 - 2 - 1" beeps at once: no whoosh on top of the first one
   save();                                         // a cache is used up on disk before its clock starts (the 3-second countdown)
   return true;
 }

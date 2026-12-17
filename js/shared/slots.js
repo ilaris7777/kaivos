@@ -243,12 +243,13 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
         if (typeof raw !== 'string' || !raw) throw new Error('bad save');
         const id = await freeIn(index);
         await storage.set(slotKey(id), raw);
-        const base = sanitizeName(name) || defaultName(index.list);
-        let nm = base; for (let n = 2; index.list.some((m) => m.name === nm); n++) nm = sanitizeName(base.slice(0, NAME_MAX - 5) + ' (' + n + ')');
+        const base = sanitizeName(name) || defaultName(index.list), head = [...base].slice(0, NAME_MAX - 5).join('');   // code points: an emoji is never cut in half
+        let nm = base; for (let n = 2; index.list.some((m) => m.name === nm); n++) nm = sanitizeName(head + ' (' + n + ')');
         const t = now(), meta = sanitizeMeta({ id, name: nm, created: t, updated: t, bytes: raw.length, ...metaFromState(state) }, t);
         index.list.push(meta);
         if (!index.last) index.last = id;
-        await writeIndex(index);
+        try { await writeIndex(index); }
+        catch (e) { try { await storage.del(slotKey(id)); } catch (e2) { /* left as an orphan key: freeIn skips it, nothing shows it */ } throw e; }   // no card: take the blob back out too
         return meta;
       });
     },

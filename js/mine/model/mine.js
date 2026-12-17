@@ -152,9 +152,12 @@ export function getDelta(mine) {
 export function applyDelta(mine, delta) {
   if (!delta) return;
   const N = CH * CH, BED = MAT_INDEX.bedrock;
-  const dh = Math.min(mine.h, delta.h || mine.h);     // a delta saved from a shallower mine only covers its own rows
-  for (const key of Object.keys(delta.chunks || {})) {
-    const k = Number(key), s = delta.chunks[key], buf = s.startsWith('r:') ? rleDec(b64dec(s.slice(2)), N * 3) : b64dec(s);
+  const dh = Math.min(mine.h, (Number.isFinite(delta.h) && delta.h) || mine.h);     // a delta saved from a shallower mine only covers its own rows
+  const chunks = delta.chunks && typeof delta.chunks === 'object' ? delta.chunks : {};   // defensive: a hand-edited / corrupt delta must not crash the load
+  for (const key of Object.keys(chunks)) {
+    const k = Number(key), s = chunks[key];
+    if (!(Number.isInteger(k) && k >= 0 && k < mine.changed.length) || typeof s !== 'string') continue;
+    const buf = s.startsWith('r:') ? rleDec(b64dec(s.slice(2)), N * 3) : b64dec(s);
     const x0 = (k % mine.cx) * CH, y0 = ((k / mine.cx) | 0) * CH;
     for (let ly = 0; ly < CH && y0 + ly < dh; ly++) for (let lx = 0; lx < CH && x0 + lx < mine.w; lx++) {
       const i = (y0 + ly) * mine.w + x0 + lx, o = ly * CH + lx;
@@ -170,8 +173,8 @@ export function applyDelta(mine, delta) {
   }
   if (mine.fog) { if (delta.fog) decodeFog(mine, delta.fog); else for (let k = 0; k < mine.changed.length; k++) if (mine.changed[k]) revealChunk(mine, k); }
   restoreCharges(mine, delta.charges);                // live charges come back with their remaining fuse
-  for (const i of delta.trees || []) if (mine.trees[i]) mine.trees[i].cut = true;
-  for (const i of delta.gone || []) if (mine.trees[i]) { mine.trees[i].gone = true; mine.trees[i].goneSaved = true; }
+  for (const i of Array.isArray(delta.trees) ? delta.trees : []) if (Number.isInteger(i) && mine.trees[i]) mine.trees[i].cut = true;
+  for (const i of Array.isArray(delta.gone) ? delta.gone : []) if (Number.isInteger(i) && mine.trees[i]) { mine.trees[i].gone = true; mine.trees[i].goneSaved = true; }
 }
 
 // ---- update

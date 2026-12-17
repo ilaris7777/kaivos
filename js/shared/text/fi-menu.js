@@ -61,7 +61,7 @@ export default {
   'menu.loading': 'Ladataan peliä…',
   'menu.export': 'Vie tiedostoon',
   'menu.export.tip': 'Lataa pelin tallennus tiedostona (varmuuskopio).',
-  'menu.export.done': 'Peli \'{name}\' vietiin tiedostoon.',
+  'menu.export.done': 'Lataus aloitettu: {name}. Tiedosto löytyy selaimen latauksista.',
   'menu.export.err': 'Tallennusta ei voitu lukea vietäväksi.',
   'menu.import': 'Tuo tiedostosta',
   'menu.import.tip': 'Tuo aiemmin viety tallennustiedosto uudeksi peliksi.',

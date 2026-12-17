@@ -270,6 +270,14 @@ export function sanitizeAbandoned(a) {
   return out;
 }
 
+/** The most money (and steps, and of one item) a save may hold: far above any real game, small enough that sums and display stay exact. */
+export const MONEY_MAX = 1e15;
+/** A stored amount -> a finite number in 0..max. A numeric string counts as its number; anything else (NaN, Infinity, objects, junk text) is 0. */
+export function sanitizeAmount(v, max = MONEY_MAX) {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : 0;
+}
+
 // Fill keys missing from an older/partial state with defaults (never overwrites existing values).
 export function withDefaults(state, defaults) {
   if (defaults === null || typeof defaults !== 'object' || Array.isArray(defaults)) return state === undefined ? defaults : state;
@@ -349,9 +357,18 @@ export function migrate(saved) {
   const tier = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(3, Math.floor(v))) : 0);
   out.player.gear = { heat: tier(gr.heat), cold: tier(gr.cold) };
   if (out.player.gearNote !== true) delete out.player.gearNote;
-  for (const bag of [out.storage, out.backpack]) {          // stick counts are whole, non-negative numbers (hand-edited / corrupt saves)
-    const n = bag && bag.items && bag.items.dynamite;
-    if (n !== undefined) { const v = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0; bag.items.dynamite = v; }
+  out.money = sanitizeAmount(out.money, MONEY_MAX);           // money and steps: finite, 0..cap (a numeric string is read as its number; junk is 0)
+  out.player.steps = Math.floor(sanitizeAmount(out.player.steps, MONEY_MAX));
+  for (const key of ['storage', 'backpack']) {               // item amounts: finite numbers >= 0; junk entries are dropped
+    if (!out[key] || typeof out[key] !== 'object' || Array.isArray(out[key])) out[key] = { items: {} };
+    const bag = out[key], items = bag.items && typeof bag.items === 'object' && !Array.isArray(bag.items) ? bag.items : {}, clean = {};
+    for (const k of Object.keys(items)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const v = typeof items[k] === 'string' && items[k].trim() !== '' ? Number(items[k]) : items[k];
+      if (Number.isFinite(v) && v >= 0) clean[k] = Math.min(v, MONEY_MAX);
+    }
+    if (items.dynamite !== undefined) clean.dynamite = Math.floor(clean.dynamite || 0);   // stick counts are whole numbers (a junk count is 0, as before)
+    bag.items = clean;
   }
   const hb = out.player.hotbar;                      // hotbar grew from 9 to 10 slots (key 0): pad older saves
   if (Array.isArray(hb)) while (hb.length < 10) hb.push(null);

@@ -82,7 +82,7 @@ export function openStartMenu(root, ctx) {
     const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-hidden': 'true', tabindex: '-1', 'data-act': 'import-file' });
     fileIn.addEventListener('change', async () => {
       const f = fileIn.files && fileIn.files[0]; fileIn.value = '';
-      if (!f) return;
+      if (!f || blocked()) return;
       noticeText = ''; infoText = '';
       let r;
       if (f.size > IMPORT_MAX_CHARS * 2) r = { ok: false, reason: 'size' };
@@ -93,7 +93,7 @@ export function openStartMenu(root, ctx) {
       } else noticeText = t('menu.import.err.' + r.reason);
       await refresh(); render(); focusFirst('[data-act="import"]');
     });
-    const pickImport = () => { fileIn.click(); };
+    const pickImport = () => { if (!blocked()) fileIn.click(); };   // like a new game: no new slots while the legacy copy is unresolved
     async function doExport(m) {
       noticeText = ''; infoText = '';
       try {
@@ -107,7 +107,7 @@ export function openStartMenu(root, ctx) {
       } catch (e) { console.error(e); noticeText = t('menu.export.err'); }
       render(); focusFirst('[data-id="' + m.id + '"] [data-act="export"]');
     }
-    const importBtn = (cls) => h('button', { class: 'btn ' + cls, type: 'button', 'data-act': 'import', title: t('menu.import.tip'), text: t('menu.import'), onclick: pickImport });
+    const importBtn = (cls) => h('button', { class: 'btn ' + cls, type: 'button', 'data-act': 'import', title: t('menu.import.tip'), text: t('menu.import'), disabled: blocked(), onclick: pickImport });
 
     // ---- main
     function renderMain() {

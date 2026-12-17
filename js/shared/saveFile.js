@@ -25,12 +25,21 @@ export function exportFileName(name, now = Date.now()) {
 
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const chunkOk = (v) => typeof v === 'string' && B64.test(v.startsWith('r:') ? v.slice(2) : v);   // plain base64, or 'r:' + base64 (run-length coded chunk of a gen >= 6 mine, mine.js getDelta)
+const indexList = (a) => a === undefined || (Array.isArray(a) && a.every((i) => Number.isInteger(i) && i >= 0));
 
-/** The mine delta of a blob: null / missing is fine (a fresh mine); otherwise { chunks: { key: base64 } } with an optional array of live charges. */
+/**
+ * The mine delta of a blob: null / missing is fine (a fresh mine); otherwise { chunks: { key: base64 | 'r:' + base64 }, trees?, gone? (tree indices),
+ * h? (rows the delta covers), charges? (live charges), fog? (seen blocks) } as getDelta writes it.
+ */
 function deltaOk(d) {
   if (d === undefined || d === null) return true;
   if (!isObj(d) || (d.chunks !== undefined && !isObj(d.chunks))) return false;
-  for (const v of Object.values(d.chunks || {})) if (typeof v !== 'string' || !B64.test(v)) return false;
+  for (const v of Object.values(d.chunks || {})) if (!chunkOk(v)) return false;
+  if (!indexList(d.trees) || !indexList(d.gone)) return false;
+  if (d.charges !== undefined && !Array.isArray(d.charges)) return false;
+  if (d.h !== undefined && !(Number.isFinite(d.h) && d.h >= 0)) return false;
+  if (d.fog !== undefined && d.fog !== null && !(isObj(d.fog) && (d.fog.chunks === undefined || isObj(d.fog.chunks)))) return false;
   return true;
 }
 
