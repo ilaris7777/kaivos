@@ -18,6 +18,11 @@ import { refundCharges } from './mine/model/blast.js';
 import { createMine, warmGenerator, canDeepen, deepen, applyDelta, getDelta, updateMine, nearShop, nearChest, nearBeacon, nearMuseum, teleportToShop, teleportToBeacon } from './mine/model/mine.js';
 import { restoreElevator, nearElevator, callElevator, elevatorDistance, isRiding } from './mine/model/elevator.js';
 import { canEnter, levelInfo, beginVisit, endVisit, resumableVisit, resumeVisit, visitRecord, saveView, saveTarget, nearExit, nearVault, openVault } from './mine/model/level.js';
+import { activeEvents } from './map/model/events.js';
+import { canEnterEvent, eventLevelArgs, beginEvent, endEvent, eventExpired, levelSecondsLeft, nearPrize, openEventPrize } from './mine/model/eventLevel.js';
+import { isLevelMine } from './mine/data/level.js';
+import { createLevelTimer } from './mine/ui/levelTimer.js';
+import { openEventShop } from './shop/ui/eventShopView.js';
 import { createRenderer, viewPx } from './mine/art/render.js';
 import { uiGet, uiSet } from './shared/uiMemory.js';
 import { mineDepth } from './map/model/claims.js';
@@ -50,10 +55,10 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('game'), hudRoot = $('hud'), overlayRoot = $('overlay-root'), shopRoot = $('shop-root'), mapRoot = $('map-root'), devRoot = $('dev-root');
 const loading = $('loading');
 
-let state, mine, renderer, input, hud, debug, tuningPanel, audio = null;
+let state, mine, renderer, input, hud, levelTimer = null, debug, tuningPanel, audio = null;
 let overlay = null;          // { kind, close() } for inventory / craft / pause / shop
 let mapHandle = null;
-let homeMine = null;        // the home mine while the player is in a level scene (abandoned mine): it stays in memory untouched; `mine` is then the level. The one rule: saving always writes the HOME mine (saveTarget).
+let homeMine = null;        // the home mine while the player is in a level scene (abandoned mine, event level): it stays in memory untouched; `mine` is then the level. The one rule: saving always writes the HOME mine (saveTarget).
 const inLevel = () => !!homeMine;
 let leaving = false, deviceJson = '';   // leaving: the page is being reloaded to the start menu (Päävalikko)
 let speed = 1, acc = 0, lastT = 0, lastDraw = 0, sinceSave = 0, regenerating = false, saving = false, savePending = false, saveFailToasted = false;
@@ -121,7 +126,7 @@ async function buildMine(seed, delta, keep) {
   } finally { if (my === buildId) regenerating = false; }
 }
 async function regenerate(seed, opts = {}) {
-  if (homeMine) { mine = homeMine; homeMine = null; endVisit(state); }   // a new mine (debug panel) while a level is open: the level is thrown away, the home mine is the one being replaced
+  if (homeMine) { mine = homeMine; homeMine = null; endLevelState(); }   // a new mine (debug panel) while a level is open: the level is thrown away, the home mine is the one being replaced
   if (mine) { refundCharges(mine, state); flushPickups(mine); }   // the old mine's live charges give their sticks back; report held-tool pickups still queued for the old mine        // debug / new mine: fresh seed, no saved delta. opts.biome / opts.all: debug picker (all minerals unlocked)
   const { usedMap } = pinNewMine(state, seed, opts);   // zones, deposits, boosts, features, chamber (model/newMine.js)
   try { await buildMine(state.mine.seed, null); }
@@ -223,7 +228,7 @@ function showMap() {
     state,
     actions: {
       goHomeMine: hideMap,
-      enterLevel(q, r) { return enterLevel(q, r); },
+      enterLevel(q, r, kind = 'abandoned') { return enterLevel(kind, q, r); },   // kind: 'abandoned' (Hylätty kaivos) | 'event' (a map event)
       close: hideMap,
       buySteps() { return buySteps(state, 1); },
       save() { save(); },      // mapView shows its own message from { ok, reason }
@@ -254,32 +259,56 @@ function hideMap() {
   } else save();
 }
 
-// ---------- the abandoned mine (level scene) ----------
-// enterLevel: from the map card. The level is built first, then the visit is recorded (one visit per hex), the map closes and the level becomes the active mine; the home
-// mine stays in memory exactly as it was. exitLevel (the entrance's "Takaisin kartalle", or the pause menu) puts it back, reopens the map on the same hex and the
-// Kotikaivos button goes on as always. Whatever is in the backpack stays there; the level's terrain is dropped.
-async function enterLevel(q, r) {
-  if (homeMine || regenerating || state.scene !== 'map' || !mine || !canEnter(state, q, r).ok) return false;
-  const info = levelInfo(state, q, r);
+// ---------- level scenes (the abandoned mine, event levels) ----------
+// A level is a separate small mine. enterLevel(kind, q, r): from the map card. The level is built first, then the visit is recorded (one visit per hex / event), the
+// map closes and the level becomes the active mine; the home mine stays in memory exactly as it was. exitLevel() (the entrance's "Takaisin kartalle", the event
+// shop, the pause menu, or the event clock running out) puts it back, reopens the map on the same hex and the Kotikaivos button goes on as always. Whatever is in
+// the backpack stays there; the level's terrain is dropped. Saving always writes the home mine (saveView / saveTarget).
+// LEVELS: per kind, can(q, r) -> bool, prep(q, r) -> { args (createMine), ctx } (null = cannot), begin(q, r, ctx) records the visit, end() closes state.level.
+const LEVELS = {
+  abandoned: {
+    can: (q, r) => canEnter(state, q, r).ok,
+    prep: (q, r) => { const info = levelInfo(state, q, r); return { args: { kind: 'abandoned', seed: info.seed, biome: info.biome }, ctx: null }; },
+    begin: (q, r) => { beginVisit(state, q, r); },
+    end: () => endVisit(state),
+    enterToast: 'mine.level.enter', leftToast: 'mine.level.left',
+  },
+  event: {
+    can: (q, r) => canEnterEvent(state, q, r).ok,
+    prep: (q, r) => { const c = canEnterEvent(state, q, r); return c.ok ? { args: eventLevelArgs(c.ev), ctx: c.ev } : null; },
+    begin: (q, r, ev) => { beginEvent(state, ev); },
+    end: () => endEvent(state),
+    enterToast: 'mine.event.enter', leftToast: 'mine.event.left',
+  },
+};
+/** Close the open level's state (state.level) by its kind. */
+function endLevelState() { const L = state.level && LEVELS[state.level.kind]; if (L) L.end(); else state.level = null; }
+async function enterLevel(kind, q, r) {
+  const L = LEVELS[kind];
+  if (!L || homeMine || regenerating || state.scene !== 'map' || !mine || !L.can(q, r)) return false;
+  const pr = L.prep(q, r);
+  if (!pr) return false;
   const wasRegen = regenerating;                  // (always false here: guarded above) restore, never force
   regenerating = true;
   let lm = null;
-  try { lm = await createMine({ kind: 'abandoned', seed: info.seed, biome: info.biome }); }
+  try { lm = await createMine(pr.args); }
   catch (e) { console.error(e); toast('mine.level.fail'); }
   finally { regenerating = wasRegen; }
-  if (!lm || state.scene !== 'map' || !mapHandle || !canEnter(state, q, r).ok) return false;
+  if (!lm || state.scene !== 'map' || !mapHandle || !L.can(q, r)) return false;
+  if (kind === 'event') { const c = L.prep(q, r); if (!c || c.ctx.key !== pr.ctx.key) return false; }   // the same event as the one that was built
   flushPickups(mine);
   closeMapUi();
-  beginVisit(state, q, r);
+  L.begin(q, r, pr.ctx);
   homeMine = mine; mine = lm; levelDeep = false; leaveAt = -1e9;
   makeRenderer();
   lm.cam.snap = true;
-  toast('mine.level.enter');
+  toast(L.enterToast, kind === 'event' ? { name: t('map.event.name.' + state.level.theme) } : undefined);
   save();
   return true;
 }
 // A visit cut short by a tab kill / reload (map.abandoned[key].active, saved with the visit): ONE reload rebuilds the deterministic level and resumes at the entrance
 // (dug terrain is gone; the chest state comes from the record, so the loot is never paid twice). The resume is used up at once; the next reload lands on the map.
+// (Abandoned mines only: an event level never resumes, its visit is used up on the way in.)
 async function resumeLevel() {
   const rv = resumableVisit(state);
   if (!rv || homeMine || !mine) return false;
@@ -298,23 +327,34 @@ async function resumeLevel() {
   lm.cam.snap = true;
   return true;
 }
-// Leaving by accident is easy to do and cannot be undone: while the vault is unopened the leave needs a second press within 2 s.
+// Leaving by accident is easy to do and cannot be undone: while the vault is unopened (abandoned mine) or the event still runs, the leave needs a second press within 2 s.
 let leaveAt = -1e9, levelDeep = false;          // levelDeep: the player has been well below the entrance once (the exit button stays out of the way until then)
 function confirmLeave() {
-  if (!mine || mine.kind !== 'abandoned' || !mine.vault || mine.vault.opened) return true;
+  if (!mine) return true;
+  const risky = mine.kind === 'event' ? !eventExpired(state) : mine.kind === 'abandoned' && !!mine.vault && !mine.vault.opened;
+  if (!risky) return true;
   const now = performance.now();
   if (now - leaveAt <= 2000) return true;
-  leaveAt = now; toast('mine.level.confirmLeave');
+  leaveAt = now; toast(mine.kind === 'event' ? 'mine.event.confirmLeave' : 'mine.level.confirmLeave');
   return false;
 }
-function exitLevel() {
+/** Leave the open level (its kind decides the bookkeeping). opts.reason 'expired': the event clock ran out (its own message). */
+function exitLevel(opts = {}) {
   if (!homeMine || regenerating) return false;
-  refundCharges(mine, state); flushPickups(mine);
-  mine = homeMine; homeMine = null; endVisit(state);
+  const L = LEVELS[mine.kind] || LEVELS.abandoned;
+  if (overlay) closeOverlay();
+  refundCharges(mine, state); flushPickups(mine);   // a level's live sticks go back into the backpack; pickups still queued are reported
+  mine = homeMine; homeMine = null; endLevelState();
   makeRenderer();
-  toast('mine.level.left');
+  if (levelTimer) levelTimer.update(null);
+  toast(opts.reason === 'expired' ? 'mine.event.expired' : L.leftToast);
   showMap();                                   // the same hex; Kotikaivos returns to the home mine where it was left
   return true;
+}
+function openEventShopOverlay() {
+  openOverlay('eventShop', (done) => openEventShop(shopRoot, { state, save() { save(); },
+    onClose: () => { if (overlay && overlay.kind === 'eventShop') { closeOverlay(); save(); } done(); },
+    onLeave: () => { exitLevel(); } }));
 }
 
 // ---------- interaction ----------
@@ -323,6 +363,10 @@ function nearWhat() {
   if (mine.kind === 'abandoned') {              // a level has no shop, chest, museum, beacons or elevator: the vault chest and the way out
     if (nearVault(mine)) return 'vault';
     return nearExit(mine) && (levelDeep || (mine.vault && mine.vault.opened)) ? 'exit' : null;
+  }
+  if (mine.kind === 'event') {                  // an event level: the prize chest and the event shop (it holds the way back to the map)
+    if (nearPrize(mine)) return 'prize';
+    return nearShop(mine) ? 'eventShop' : null;
   }
   // the nearest interactable wins (zones overlap); ties keep the order shop, chest, beacon, museum, elevator
   const p = mine.player, c = [];
@@ -341,7 +385,7 @@ function nearWhat() {
   return best ? best[0] : null;
 }
 /** Riding a cabin with the chest while E does something else (top station): the HUD shows a second button for storing. */
-const storeOffered = () => !!mine && mine.kind !== 'abandoned' && !!mine.elevator && isRiding(mine) && hasElevChest(state) && nearWhat() !== 'elevChest';
+const storeOffered = () => !!mine && !isLevelMine(mine) && !!mine.elevator && isRiding(mine) && hasElevChest(state) && nearWhat() !== 'elevChest';
 function storeElevChest() {
   const r = storeMinerals(state);
   if (r.ok) { toast('mine.elevChestStored', { n: Math.round(r.n), v: Math.round(r.value).toLocaleString('fi-FI') }); bus.emit('sfx', { id: 'sell' }); save(); }
@@ -353,6 +397,8 @@ function interact() {
   else if (n === 'museum') openMuseumOverlay();
   else if (n === 'treasure') { openChamber(state, mine); save(); }
   else if (n === 'vault') { if (openVault(state, mine).ok) save(); }
+  else if (n === 'prize') { if (openEventPrize(state, mine).ok) save(); }
+  else if (n === 'eventShop') openEventShopOverlay();
   else if (n === 'exit') { if (confirmLeave()) exitLevel(); }
   else if (n === 'chest') { storeAll(state); toast('ui.toast.stored'); }
   else if (n === 'beacon') { teleportToShop(mine); toast('ui.toast.beaconHome'); }
@@ -394,6 +440,7 @@ function simStep() {
   updateMine(mine, state, inp, STEP, view());
   if (homeMine && !levelDeep && mine.entrance && mine.player.y >= SURFACE_ROW + 8) levelDeep = true;
   state.stats.playMs += STEP * 1000;
+  if (homeMine && eventExpired(state)) exitLevel({ reason: 'expired' });   // the event clock ran out: pulled out to the map, the backpack as it is
 }
 // Smooth motion: the sim runs at a fixed 60 Hz, so on a 120 / 144 Hz screen a frame moves the hero 0 or 1 steps (judder). The renderer draws the hero and
 // the elevator cabin between the last two sim states (alpha = leftover time / STEP); the real positions are put back right after the draw.
@@ -433,6 +480,8 @@ function frame(now) {
     if (state.scene === 'mine') {
       drawSmooth(Math.min(1, acc / STEP));
       hud.update(state, mine, overlay ? null : nearWhat(), !overlay && storeOffered());
+      const ls = homeMine ? levelSecondsLeft(state) : null;
+      levelTimer.update(ls, ls == null ? '' : t('map.event.name.' + state.level.theme));
     }
   }
   if (audio) audio.frame(dt, state.scene === 'mine' && !overlay && !regenerating);
@@ -527,6 +576,7 @@ async function boot() {
 
   input = createInput(canvas, state.settings);
   hud = createHud(hudRoot, { trigger: (name, value) => input.trigger(name, value), store: () => { if (mine && !overlay && storeOffered()) storeElevChest(); } });
+  levelTimer = createLevelTimer(hudRoot);              // the level clock (event levels); hidden outside a timed level
   createHover(hudRoot, { canvas, state: () => state, mine: () => mine, view: () => renderer, blocked: () => !!overlay || regenerating || state.scene !== 'mine' });
   tuningPanel = createTuningPanel(devRoot, {
     onChange: (k) => { if (k === 'cellPx') { state.settings.cellPx = Math.round(tuning.cellPx); renderer.resize(); renderer.invalidateAll(); } },
@@ -560,6 +610,13 @@ async function boot() {
   requestAnimationFrame(frame);
   window.__game = { slots, saver, get state() { return state; }, get mine() { return mine; }, get homeMine() { return homeMine; }, get renderer() { return renderer; }, save, showMap, enterLevel, exitLevel,
     genBiome(biome, seed = 4242, all = true, features = null) { return regenerate(seed, { biome, all, features }); },   // debug / smoke tests: a fresh mine of a biome, every mineral unlocked
+    events() { return activeEvents(state); },   // debug / smoke tests: the running map events
+    async debugEnterEvent(i = 0) {             // debug / smoke tests: stand on the i-th running event's hex (no steps spent) and go in
+      const ev = activeEvents(state)[i]; if (!ev) return false;
+      if (state.scene !== 'map') showMap();
+      state.map.pos = { q: ev.q, r: ev.r };
+      return enterLevel('event', ev.q, ev.r);
+    },
     advanceMarket(sec) { for (let left = sec; left > 0; left -= 60) tickMarket(state, Math.min(60, left)); } };   // debug / smoke tests
 }
 

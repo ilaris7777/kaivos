@@ -1,4 +1,4 @@
-// Treasure chests (pure, seeded, DOM-free). Shared by the ancient map's treasure chamber (chunk 5) and the abandoned mine's vault (chunk 7).
+// Treasure chests (pure, seeded, DOM-free). Shared by the ancient map's treasure chamber (chunk 5), the abandoned mine's vault (chunk 7) and the event prize (phase 5 chunk 11).
 // The loot of a chest is a pure function of (kind, seed, depth / distance, what the player has unlocked or seen): the same chest always pays the same.
 import { MATERIALS, MAT_INDEX } from '../data/materials.js';
 import { TREASURE, CHAMBER } from '../data/features.js';
@@ -14,6 +14,7 @@ import { GEAR_RULES } from '../data/features.js';
 
 const SALT_LOOT = 0x7ea5, SALT_GEAR = 0x6ea7;
 const r10 = (v) => Math.round(v / 10) * 10;
+const kindSalt = (kind) => (kind === 'abandoned' ? 0x55 : kind === 'event' ? 0xe7 : 0);   // own loot streams per chest kind (the chamber's and the vault's never change)
 
 /** Rare / Epic gems the player may be paid in: unlocked on the map or seen / held (Legendary never; Ancient Stone is a stone, not a gem). In material order. */
 export function lootGems(state) {
@@ -30,9 +31,9 @@ export function lootGems(state) {
  * a vault at distance 16+ or a chamber of 300 m or more) and the Suonikartta. No tier (0 / undefined: a chest made before quality) pays exactly the old formula and draws nothing extra.
  */
 export function lootFor(state, { kind = 'chamber', seed = 1, depthM = 50, dist = 0, tier = 0 } = {}) {
-  const T = TREASURE[kind] || TREASURE.chamber, rng = mulberry32((seed ^ Math.imul(SALT_LOOT, 0x9E3779B1) ^ (kind === 'abandoned' ? 0x55 : 0)) >>> 0);
+  const T = TREASURE[kind] || TREASURE.chamber, rng = mulberry32((seed ^ Math.imul(SALT_LOOT, 0x9E3779B1) ^ kindSalt(kind)) >>> 0);
   const base = T.money[0] + rng() * (T.money[1] - T.money[0]);
-  const scale = kind === 'abandoned' ? Math.max(1, (1 + dist / T.distRef) / 2) : Math.max(0.2, depthM / T.depthRef);
+  const scale = kind === 'event' ? 1 : kind === 'abandoned' ? Math.max(1, (1 + dist / T.distRef) / 2) : Math.max(0.2, depthM / T.depthRef);
   const gems = lootGems(state), nGem = T.gems[0] + Math.floor(rng() * (T.gems[1] - T.gems[0] + 1));
   const mat = gems[Math.floor(rng() * gems.length) % gems.length], relicRoll = rng(), relicPick = rng();
   let relic = null;
@@ -52,9 +53,9 @@ export function lootFor(state, { kind = 'chamber', seed = 1, depthM = 50, dist =
 
 /** Which gear piece a tiered chest holds: { kind, tier } or null. Own rng stream (the old draws never change). T3 first (vault d >= 16: max(table chance, GEAR_RULES.vaultT3Floor = 50 %); chamber >= 300 m: 30 % of it, about 15 % overall), then T2 (chamber in a mine of 150 m or more). Never a piece the player already has. */
 export function chestGear(state, { kind, seed, depthM = 0, dist = 0, tier }) {
-  const rng = mulberry32((seed ^ Math.imul(SALT_GEAR, 0x9E3779B1) ^ (kind === 'abandoned' ? 0x55 : 0)) >>> 0);
+  const rng = mulberry32((seed ^ Math.imul(SALT_GEAR, 0x9E3779B1) ^ kindSalt(kind)) >>> 0);
   const rT3 = rng(), rT2 = rng(), rKind = rng();
-  const t3ok = kind === 'abandoned' ? dist >= GEAR_RULES.vaultT3MinD : depthM >= GEAR_RULES.chamberT3MinM, t2ok = kind === 'chamber' && depthM >= GEAR_RULES.chamberT2MinM;
+  const t3ok = kind === 'event' ? false : kind === 'abandoned' ? dist >= GEAR_RULES.vaultT3MinD : depthM >= GEAR_RULES.chamberT3MinM, t2ok = (kind === 'chamber' && depthM >= GEAR_RULES.chamberT2MinM) || kind === 'event';   // an event prize: T2 only, by its tier (Harvinainen 30 %, Eeppinen 60 %, Legendaarinen 90 %)
   const t3p = (kind === 'abandoned' ? (tier > 0 ? Math.max((CHEST_EFFECT.gearT3[tier] || 0) / 100, GEAR_RULES.vaultT3Floor) : 0) : (CHEST_EFFECT.gearT3[tier] || 0) / 100 * GEAR_RULES.chamberT3Share), t2p = (CHEST_EFFECT.gearT2[tier] || 0) / 100;
   const pt = t3ok && rT3 < t3p ? 3 : t2ok && rT2 < t2p ? 2 : 0;
   if (!pt) return null;

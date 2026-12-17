@@ -9,6 +9,7 @@ import { createMarket, sanitizeMarket } from '../shop/model/market.js';
 import { createOrders, sanitizeOrders } from '../shop/model/orders.js';
 import { sanitizeMapCode } from '../map/model/mapApi.js';
 import { sanitizeBridges } from '../map/model/bridges.js';
+import { sanitizeEvents } from '../map/model/events.js';
 import { createWanderer, sanitizeWanderer } from '../map/model/wanderer.js';
 import { sanitizeContracts } from '../shop/model/contracts.js';
 import { createMuseum, sanitizeMuseum } from '../shop/model/museum.js';
@@ -231,6 +232,12 @@ export const migrations = [
     for (const k of WORKSHOP_ORDER) u[k] = 0;
     return state;
   },
+  // v22 -> v23: event levels (phase 5, chunk 11). No event visited yet (map.events: visited / prize-taken per event key).
+  (state) => {
+    const m = state.map || (state.map = {});
+    m.events = {};
+    return state;
+  },
 ];
 
 /** map.abandoned: { 'q,r': { visited: true, opened, active } } for whole-number hexes only (a hand-edited / corrupt entry is dropped). */
@@ -292,6 +299,7 @@ export function migrate(saved) {
   out.mine.chamber = out.mine.genVersion >= 5 ? sanitizeChamber(out.mine.chamber, out.mine.width, mineDepth(out)) : null;   // a chamber needs generator v5 and a place inside the mine
   out.level = null;                                                  // the level scene is runtime only: whatever a save says, it loads on the map / in the home mine
   out.map.abandoned = sanitizeAbandoned(out.map.abandoned);          // visited abandoned mines: whole hexes, { visited: true, opened: boolean }
+  out.map.events = sanitizeEvents(out.map.events);                  // visited events (chunk 11): keys 'slot.j', { visited: true, prize: boolean }
   if (out.scene !== 'map' && out.scene !== 'mine') out.scene = 'mine';
   out.map.ancientMaps = Number.isFinite(out.map.ancientMaps) ? Math.min(CHAMBER.MAX_HELD, Math.max(0, Math.floor(out.map.ancientMaps))) : 0;
   const seenSp = new Set();                                          // claimed special finds: real kinds on whole hexes, once each

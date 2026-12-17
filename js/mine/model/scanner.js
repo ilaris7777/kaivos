@@ -8,6 +8,7 @@ import { mineLines } from './runtime6.js';
 import { RULES } from '../../map/data/quality.js';
 import { toolValue } from '../../shop/data/upgrades.js';
 import { perkValue } from '../../shop/data/perks.js';
+import { isLevelMine } from '../data/level.js';
 
 export const SCAN = { range: 48, markers: 4, show: 5, cooldown: 10, minPrice: 4.5, bin: 8, dedupe: 8, price: 250 };
 /** Range of the player's ping in cells (4 per metre): 12 m + 0.8 m per level of Kantama (20 m = 80 cells at level 10). SCAN.range is the base (level 0). */
@@ -129,7 +130,7 @@ export function tryScan(mine, state) {
   const s = scanState(mine);
   if (s.cd > 0) return { ok: false, reason: 'cooldown', left: s.cd };
   const p = mine.player, ox = p.x, oy = p.y - 5;
-  mine.chamber = mine.kind === 'abandoned' ? null : state.mine ? state.mine.chamber || null : null;   // the home mine's chamber is not in a level
+  mine.chamber = isLevelMine(mine) ? null : state.mine ? state.mine.chamber || null : null;   // the home mine's chamber is not in a level
   const range = scanRangeOf(state), base = scan(mine, ox, oy, range, markerCount(state)), kk = mineLines(mine, state).kaiku;
   s.markers = base; s.ox = ox; s.oy = oy; s.range = range;
   if (kk) {                                    // Kaiku (Mythic rule): every vein of that mineral within 30 m is marked too, after the normal markers

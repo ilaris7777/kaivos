@@ -11,7 +11,7 @@ import { revealCircle } from './fog.js';
 import { addItem } from './backpack.js';
 import { findTarget, hitStrength, yieldAmount, reportPickup, rollRockDrops, TREE_WOOD } from './dig.js';
 import { mineLines } from './runtime6.js';
-import { canAfford, spend, costOf, B_LADDER, B_PLATFORM, B_ROPE, B_SHAFT } from './build.js';
+import { canAfford, spend, costOf, inLevel, B_LADDER, B_PLATFORM, B_ROPE, B_SHAFT } from './build.js';
 import { ELEV } from './elevator.js';
 import { blastImpulse } from './physics.js';
 import { flyTick, launchOf, predictArc, powerOf, THROW } from './throw.js';
@@ -56,7 +56,7 @@ const nearCharge = (mine, spot) => (mine.charges || []).some((o) => Math.abs(o.x
 /** Ghost for the renderer while the kit is in hand: { x, y, r, ok, why } (ring of the blast radius at the would-be position). */
 export function previewCharge(mine, state, aim) {
   const spot = chargeSpot(mine, state, aim), n = mine.charges ? mine.charges.length : 0;
-  const ok = !!spot && n < B.maxLive && !nearCharge(mine, spot) && canAfford(state, { dynamite: 1 });
+  const ok = !!spot && n < B.maxLive && !nearCharge(mine, spot) && canAfford(state, { dynamite: 1 }, mine);
   return spot ? { x: spot.x, y: spot.y, r: blastRadius(state), ok } : null;
 }
 
@@ -64,11 +64,11 @@ export function previewCharge(mine, state, aim) {
 export function placeCharge(mine, state, aim) {
   if (!mine.charges) mine.charges = [];
   if (mine.charges.length >= B.maxLive) { bus.emit('toast', { key: 'mine.chargeLimit', vars: { n: B.maxLive } }); return null; }
-  if (!canAfford(state, { dynamite: 1 })) { toast('mine.noDynamite'); return null; }
+  if (!canAfford(state, { dynamite: 1 }, mine)) { toast('mine.noDynamite'); return null; }
   const spot = chargeSpot(mine, state, aim);
   if (!spot) { toast('mine.chargeNoFace'); return null; }
   if (nearCharge(mine, spot)) { toast('mine.chargeNear'); return null; }
-  spend(state, { dynamite: 1 });
+  spend(state, { dynamite: 1 }, mine);
   mine.chargeSeq = (mine.chargeSeq | 0) + 1;                     // per-mine placement counter: saved with the charge, seeds its rubble
   const c = { x: spot.x, y: spot.y, fuse: fuseTicks(), n: mine.chargeSeq };
   const nrm = deriveNormal(mine, c.x, c.y, spot.face);
@@ -119,8 +119,8 @@ function setFlying(c, x, y, vx, vy) {
 export function throwCharge(mine, state, aim, ticks) {
   if (!mine.charges) mine.charges = [];
   if (mine.charges.length >= B.maxLive) { bus.emit('toast', { key: 'mine.chargeLimit', vars: { n: B.maxLive } }); return null; }
-  if (!canAfford(state, { dynamite: 1 })) { toast('mine.noDynamite'); return null; }
-  spend(state, { dynamite: 1 });
+  if (!canAfford(state, { dynamite: 1 }, mine)) { toast('mine.noDynamite'); return null; }
+  spend(state, { dynamite: 1 }, mine);
   mine.chargeSeq = (mine.chargeSeq | 0) + 1;
   const L = launchOf(mine, aim, Math.max(0, Math.min(ticks | 0, Math.round(THROW.chargeT * 60))));
   const c = { x: 0, y: 0, fuse: fuseTicks(), n: mine.chargeSeq };
@@ -134,9 +134,9 @@ export function throwCharge(mine, state, aim, ticks) {
 export function placeAtFeet(mine, state) {
   if (!mine.charges) mine.charges = [];
   if (mine.charges.length >= B.maxLive) { bus.emit('toast', { key: 'mine.chargeLimit', vars: { n: B.maxLive } }); return null; }
-  if (!canAfford(state, { dynamite: 1 })) { toast('mine.noDynamite'); return null; }
+  if (!canAfford(state, { dynamite: 1 }, mine)) { toast('mine.noDynamite'); return null; }
   const p = mine.player, x = Math.max(0, Math.min(mine.w - 1, Math.floor(p.x))), y = Math.max(0, Math.min(mine.h - 1, Math.ceil(p.y - 1e-3) - 1));
-  spend(state, { dynamite: 1 });
+  spend(state, { dynamite: 1 }, mine);
   mine.chargeSeq = (mine.chargeSeq | 0) + 1;
   const c = { x, y, fuse: fuseTicks(), n: mine.chargeSeq };
   if (solidCell(mine, x, y + 1) || mine.build[Math.min(mine.h - 1, y + 1) * mine.w + x] === 2) stickTo(mine, c, { cx: x, cy: y, nx: 0, ny: -1, x: x + 0.5, y: y + 1 });
@@ -150,7 +150,7 @@ export function placeAtFeet(mine, state) {
 export function previewThrow(mine, state, aim, ticks) {
   if (!aim) return null;
   const a = predictArc(mine, aim, ticks), n = mine.charges ? mine.charges.length : 0;
-  const ok = n < B.maxLive && canAfford(state, { dynamite: 1 });
+  const ok = n < B.maxLive && canAfford(state, { dynamite: 1 }, mine);
   const key = a.hit ? a.hit.cy * mine.w + a.hit.cx : -1, cache = mine.gasCache;
   let H = cache && cache.key === key && a.hit ? cache.H : null, kind = H != null ? cache.kind : null;
   if (H == null && a.hit) { const f = confinementInfo(mine, a.hit.cx, a.hit.cy); H = f.H; kind = f.kind; mine.gasCache = { key, H, kind }; }
@@ -209,7 +209,7 @@ function flyCharge(mine, state, c) {
   if (s.y >= 0 && s.y < mine.h && s.x >= 0 && s.x < mine.w && mine.mat[Math.floor(s.y) * mine.w + Math.floor(s.x)] !== 0) {   // sand rolled over it: buried, it stays and blows fully confined
     c.x = Math.floor(s.x); c.y = Math.floor(s.y); delete c.fly; c.buried = true; return true;     // buried: no face normal; when the sand moves off, tickCharges re-derives one (or lets it fall)
   }
-  if (++s.age > THROW.maxFlight * 60) { mine.charges.splice(mine.charges.indexOf(c), 1); state.storage.items.dynamite = (state.storage.items.dynamite || 0) + 1; return false; }
+  if (++s.age > THROW.maxFlight * 60) { mine.charges.splice(mine.charges.indexOf(c), 1); const bag = inLevel(mine) ? state.backpack : state.storage; bag.items.dynamite = (bag.items.dynamite || 0) + 1; return false; }
   const hit = flyTick(mine, s);
   if (hit) stickTo(mine, c, hit);
   else { c.x = Math.floor(s.x); c.y = Math.floor(s.y); }
@@ -240,14 +240,15 @@ export function explode(mine, state, c) {
   const worth = (m) => MATERIALS[m].price * gains.get(m);
   for (const m of [...gains.keys()].sort((a, b) => worth(b) - worth(a) || a - b)) { const amount = gains.get(m), got = addItem(state, m, amount); reportPickup(m, MATERIALS[m].id, amount, got); }
   if (drops) for (let m = 1; m < extra.length; m++) if (extra[m]) { const got = addItem(state, m, extra[m]); reportPickup(m, MATERIALS[m].id, extra[m], got); }
-  // structures: 50 % of the wood back to storage; the share of `built` that was spent on them is released
+  // structures: 50 % of the wood back to storage; the share of `built` that was spent on them is released. In a level: back into the backpack, `built` (home) untouched
   let wood = 0, backRope = 0;
+  const lvl = inLevel(mine), home = lvl ? null : state.mine, back = lvl ? state.backpack : state.storage;
   for (const kind of Object.keys(structs)) {
     const n = structs[kind]; if (!n) continue;
     if (kind === 'shaft') {                              // elevator rails: 0.05 wood per cell, half back; the cabin and the station are entities / art and are never touched
       const share = r2(n * ELEV.woodPerCell);
       wood += r2(share * B.refund);
-      if (state.mine) state.mine.built = Math.max(0, r2((state.mine.built || 0) - share));
+      if (home) home.built = Math.max(0, r2((home.built || 0) - share));
       continue;
     }
     const rc = RECIPE_INDEX[kind], per = rc.size.w * rc.size.h, cost = costOf(state, kind);
@@ -255,11 +256,11 @@ export function explode(mine, state, c) {
     if (cost.wood) {
       const share = cost.wood * n / per, back = r2(share * B.refund);
       wood += back;
-      if (state.mine) state.mine.built = Math.max(0, r2((state.mine.built || 0) - share));
+      if (home) home.built = Math.max(0, r2((home.built || 0) - share));
     }
   }
-  if (backRope > 0) { state.storage.items.rope = (state.storage.items.rope || 0) + backRope; bus.emit('pickup', { mat: 'rope', id: 'rope', amount: backRope }); }
-  if (wood > 0) { state.storage.items.wood = r2((state.storage.items.wood || 0) + wood); bus.emit('pickup', { mat: 'wood', id: 'wood', amount: wood }); }
+  if (backRope > 0) { back.items.rope = (back.items.rope || 0) + backRope; bus.emit('pickup', { mat: 'rope', id: 'rope', amount: backRope }); }
+  if (wood > 0) { back.items.wood = r2((back.items.wood || 0) + wood); bus.emit('pickup', { mat: 'wood', id: 'wood', amount: wood }); }
   // trees in the radius are felled (cacti and shrubs give nothing)
   let trees = 0;
   for (const tr of mine.trees || []) {
@@ -370,7 +371,7 @@ export function restoreCharges(mine, arr) {
 /** Give the sticks of every live charge back to storage (a mine that is thrown away, or a save whose terrain no longer matches). */
 export function refundCharges(mine, state) {
   const n = mine.charges ? mine.charges.length : 0;
-  if (n) state.storage.items.dynamite = (state.storage.items.dynamite || 0) + n;
+  if (n) { const bag = inLevel(mine) ? state.backpack : state.storage; bag.items.dynamite = (bag.items.dynamite || 0) + n; }   // a level's sticks came from the backpack
   mine.charges = [];
   return n;
 }

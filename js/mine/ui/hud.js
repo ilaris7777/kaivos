@@ -16,6 +16,7 @@ import { QUALITY_COLOR } from '../../map/data/quality.js';
 const TIER_GLYPH = ['', '●', '●●', '●●●', '◆', '✦', '✶'];
 import { ownsGadget } from '../data/tools.js';
 import { chamberHint } from '../model/treasure.js';
+import { isLevelMine } from '../data/level.js';
 const LODE_NAME = { gold: 'kultasuoni', soapstone: 'vuolukivisuoni', ancient: 'muinaiskivisuoni' };   // lode names that the generic 'name minus -malmi + suoni' rule would get wrong
 
 // ---- pure helpers (no DOM) ----
@@ -221,7 +222,7 @@ export function createHud(root, ctx) {
     // near: 'shop' | 'chest' | 'beacon' | 'museum' | 'elevator' | 'elevChest' | null
     update(state, mine, near, store) {
       set('money', money, t('ui.money', { n: fmtMoney(state.money) }));
-      const lvl = !!mine && mine.kind === 'abandoned', bio = (mine && mine.biome) || state.mine.biome;   // a level shows its own rock's biome
+      const lvl = isLevelMine(mine), bio = (mine && mine.biome) || state.mine.biome;   // a level shows its own rock's biome
       const gauge = ownsGadget(state, 'depthGauge'), dm = depthM(mine);   // without the gauge the depth is rounded to 10 m: "~40 m"
       set('depth', depth, depthText(dm, gauge) + (lvl ? ' ⛏' : bio && bio !== 'home' ? ' · ' + t('mine.biome.' + bio) : ''));
       const hn = mine && mine.treasure ? chamberHint(state.mine.chamber, mine) : null, hk = hn ? (gauge ? hn.depth : 'v') + '|' + hn.side : '';

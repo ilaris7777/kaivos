@@ -46,7 +46,7 @@ function workshopsNear(st, n) {
 }
 
 test('save v22 and the frozen versions: GEN_VERSION 7, the chain is complete', () => {
-  assert.equal(SAVE_VERSION, 22); assert.equal(migrations.length, 21); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 23); assert.equal(migrations.length, 22); assert.equal(GEN_VERSION, 7);
   const g = newGame(3);
   assert.deepEqual(g.map.workshops, []);
   for (const k of WORKSHOP_ORDER) assert.equal(g.player.upgrades[k], 0);
@@ -57,11 +57,11 @@ test('migration v21 -> v22: no workshop claimed, the three lines at 0, nothing e
   const old = newGame(5); old.v = 21; delete old.map.workshops; for (const k of WORKSHOP_ORDER) delete old.player.upgrades[k];
   old.money = 4321; old.player.upgrades.pickPower = 12; old.map.caches = [{ q: 3, r: 4, kind: 'heat' }];
   const out = migrate({ v: 21, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 22); assert.deepEqual(out.map.workshops, []);
+  assert.equal(out.v, 23); assert.deepEqual(out.map.workshops, []);
   for (const k of WORKSHOP_ORDER) assert.equal(out.player.upgrades[k], 0);
   assert.equal(out.money, 4321); assert.equal(out.player.upgrades.pickPower, 12); assert.deepEqual(out.map.caches, [{ q: 3, r: 4, kind: 'heat' }]);
   // a v1 save goes the whole way
-  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 22); assert.deepEqual(v1.map.workshops, []); assert.equal(v1.player.upgrades.diamondTip, 0);
+  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 23); assert.deepEqual(v1.map.workshops, []); assert.equal(v1.player.upgrades.diamondTip, 0);
   // junk: duplicate / fractional hexes are dropped, the lines re-derived from the order, levels clamped to each line's maximum
   const bad = newGame(6); bad.map.workshops = [{ q: 1, r: 2, line: 'beam' }, { q: 1, r: 2 }, { q: 1.5, r: 0 }, null, { q: -3, r: 9 }, { q: 4, r: 4 }, { q: 5, r: 5 }];
   bad.player.upgrades.diamondTip = 99; bad.player.upgrades.glint = -4; bad.player.upgrades.beam = 'x';

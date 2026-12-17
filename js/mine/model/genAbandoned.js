@@ -18,7 +18,7 @@ const DECO_POST = 1, DECO_BEAM = 2, DECO_STUB = 3;
 export const DECO = { POST: DECO_POST, BEAM: DECO_BEAM, STUB: DECO_STUB };
 
 /** Move granular cells exactly like sandStep (straight down, else diagonally past a free side cell; ladders, platforms and protected cells are obstacles) until nothing moves. */
-function settle(mat, den, build, prot, w, h) {
+export function settle(mat, den, build, prot, w, h) {
   for (let pass = 0; pass < 4000; pass++) {
     let moved = 0;
     for (let y = h - 2; y >= 0; y--) for (let x = 0; x < w; x++) {

@@ -178,18 +178,18 @@ test('the HUD without the depth gauge shows the depth in 10 m steps ("~40 m"); w
 });
 
 test('save v19: v18 saves migrate (vest -> heat gear 1, both instruments free, coolVest stripped), new games have none, junk gear is repaired, a round trip is stable', () => {
-  assert.equal(SAVE_VERSION, 22); assert.equal(migrations.length, 21);
+  assert.equal(SAVE_VERSION, 23); assert.equal(migrations.length, 22);
   const n = newGame(3); assert.deepEqual(n.player.gear, { heat: 0, cold: 0 }); assert.deepEqual(n.player.gadgets, { scanner: false, thermometer: false, depthGauge: false });
   const old = JSON.parse(JSON.stringify(newGame(4))); old.v = 18; old.player.gadgets = { scanner: true, coolVest: true }; delete old.player.gear; old.money = 77;
   const out = migrate({ v: 18, state: old });
-  assert.equal(out.v, 22); assert.deepEqual(out.player.gear, { heat: 1, cold: 0 }); assert.deepEqual(out.player.gadgets, { scanner: true, thermometer: true, depthGauge: true }); assert.ok(!('coolVest' in out.player.gadgets)); assert.equal(out.money, 77);
+  assert.equal(out.v, 23); assert.deepEqual(out.player.gear, { heat: 1, cold: 0 }); assert.deepEqual(out.player.gadgets, { scanner: true, thermometer: true, depthGauge: true }); assert.ok(!('coolVest' in out.player.gadgets)); assert.equal(out.money, 77);
   const old2 = JSON.parse(JSON.stringify(newGame(4))); old2.v = 18; old2.player.gadgets = { scanner: false, coolVest: false }; delete old2.player.gear;
   assert.deepEqual(migrate({ v: 18, state: old2 }).player.gear, { heat: 0, cold: 0 });
   const again = migrate({ v: 19, state: JSON.parse(JSON.stringify(out)) }); assert.deepEqual(again, out);
   const bad = JSON.parse(JSON.stringify(out)); bad.player.gear = { heat: 9, cold: 'x' }; assert.deepEqual(migrate({ v: 19, state: bad }).player.gear, { heat: 3, cold: 0 });
   bad.player.gear = null; assert.deepEqual(migrate({ v: 19, state: bad }).player.gear, { heat: 0, cold: 0 });
   assert.ok(!JSON.stringify(out).includes('heatE') && !JSON.stringify(out).includes('coldE'), 'meters are never saved');
-  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 22);
+  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 23);
 });
 
 test('heat and air per block do not depend on the exposure slowdown (cost per base interval)', () => {

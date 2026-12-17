@@ -28,6 +28,7 @@ export const CHAMBER = {
 export const TREASURE = {
   chamber: { money: [1500, 4000], depthRef: 50, gems: [1, 2] },
   abandoned: { money: [2000, 6000], distRef: 12, gems: [1, 3], relic: 0.25 },
+  event: { money: [1000, 2000], gems: [1, 2] },              // the event prize (chunk 11): no depth / distance scale; the event's tier multiplies the money (x1.25 .. x2.2) and adds gems
   fallbackGem: 'garnet',                       // when no Rare / Epic gem is unlocked or seen yet
 };
 // Gear in chests (phase 4.5 chunk 7, model/treasure.js chestGear): where a tiered chest may hold a gear piece. T2 from a chamber in a mine of 150 m or more, T3 from an abandoned-mine vault at

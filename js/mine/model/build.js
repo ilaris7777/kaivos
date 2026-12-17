@@ -5,6 +5,7 @@ import { touch } from './sand.js';
 import { revealRect, planSeen } from './fog.js';
 import { hasRelic } from './backpack.js';
 import { B_SHAFT } from './elevator.js';
+import { isLevelMine } from '../data/level.js';
 
 export const B_NONE = 0, B_LADDER = 1, B_PLATFORM = 2, B_ROPE = 3, B_BEACON = 4;
 export { B_SHAFT };   // 5 = elevator rails (see elevator.js / elevatorBuild.js): ladders, platforms and ropes can never overlap them (free() needs an empty build cell)
@@ -16,9 +17,9 @@ export function costOf(state, kind) {
   if (c.wood && hasRelic(state, 'cheapLadder')) c.wood = Math.ceil(c.wood * 0.5);
   return c;
 }
-// In the abandoned-mine level (mine.kind 'abandoned') the home storage chest is out of reach: building draws on the backpack only, and `state.mine.built` (the home mine's
-// wood tally for the new-mine refund) is never touched. `mine` is optional so the home-mine callers stay as they were.
-const inLevel = (mine) => !!mine && mine.kind === 'abandoned';
+// In a level scene (the abandoned mine, an event level: mine.kind other than 'home') the home storage chest is out of reach: building draws on the backpack only, and
+// `state.mine.built` (the home mine's wood tally for the new-mine refund) is never touched. `mine` is optional so the home-mine callers stay as they were.
+export const inLevel = isLevelMine;
 export function stockOf(state, key, mine) { return (inLevel(mine) ? 0 : state.storage.items[key] || 0) + (state.backpack.items[key] || 0); }
 export function canAfford(state, cost, mine) { return Object.keys(cost).every(k => stockOf(state, k, mine) >= cost[k] - 1e-9); }
 /** Spend from storage first, then backpack (backpack only in a level). */

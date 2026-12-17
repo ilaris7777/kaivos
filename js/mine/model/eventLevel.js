@@ -1,0 +1,111 @@
+// Event level scene (phase 5, chunk 11). Pure, DOM-free state helpers around the event generator (genEvent.js) and the map events (map/model/events.js).
+//
+// The level machinery of the abandoned mine (model/level.js) with kind 'event': state.level = { kind: 'event', q, r, key, theme, tier, bonus, end, seed } while the
+// player is inside; it is runtime only (saveView writes "on the map at that hex", saveTarget writes the HOME mine's delta, the level's terrain is never saved), so a
+// save made inside an event loads on the map with the home mine intact. One visit per event (map.events[key].visited is written on the way in): a reload does not
+// resume, the rebuilt level would have its dug cells back.
+// The clock: the level ends at the event's end in play time (state.stats.playMs, which stops behind menus and the pause screen). Then the player is pulled out to the
+// map on the same hex; the backpack is never touched (whatever was dug is kept, even over a full pack).
+// Inside: the shop on the surface buys the theme minerals at market price x (1 + bonus) and sells steps, rope and wood (into the backpack: the home storage chest is
+// out of reach); one prize chest with the event's tier (decision 4b); dynamite is allowed; no storage chest, museum, beacons or elevator.
+import { EVENT_KINDS } from '../../map/data/events.js';
+import { eventAt, eventRecord, pruneEvents, timeLeft } from '../../map/model/events.js';
+import { distance } from '../../map/model/hex.js';
+import { MAT_INDEX } from '../data/materials.js';
+import { openChest, nearChest } from './treasure.js';
+import { chestTier } from '../../map/model/quality.js';
+import * as E from '../../shop/model/economy.js';
+import { freeWeight, stackWeight } from './backpack.js';
+import { markSeen } from '../../shop/model/museum.js';
+
+export const EVENT_LEVEL_KIND = 'event';
+/** Play time (ms) an event must still have to be entered (an event about to end is not worth the walk down). */
+export const ENTER_MIN_MS = 60 * 1000;
+/** The last seconds of the clock tick in the HUD. */
+export const TICK_LAST_S = 10;
+
+const playOf = (state) => (state && state.stats && Number(state.stats.playMs)) || 0;
+const r2 = (x) => Math.round(x * 100) / 100;
+
+/**
+ * May the player go into the event on (q, r)? -> { ok: true, ev } or { ok: false, reason: 'inLevel' | 'notHere' | 'noEvent' | 'visited' | 'ending' }.
+ * The player must stand on the hex, the event must be running with at least ENTER_MIN_MS left, and it must not have been visited.
+ */
+export function canEnterEvent(state, q, r) {
+  if (state.level) return { ok: false, reason: 'inLevel' };
+  if (!state.map.pos || state.map.pos.q !== q || state.map.pos.r !== r) return { ok: false, reason: 'notHere' };
+  const ev = eventAt(state, q, r);
+  if (!ev) return { ok: false, reason: 'noEvent' };
+  if (eventRecord(state, ev.key)) return { ok: false, reason: 'visited', ev };
+  if (timeLeft(state, ev) < ENTER_MIN_MS) return { ok: false, reason: 'ending', ev };
+  return { ok: true, ev };
+}
+/** The generator arguments of an event's level. */
+export const eventLevelArgs = (ev) => ({ kind: EVENT_LEVEL_KIND, seed: ev.seed, theme: ev.theme, tier: ev.tier });
+
+/** Record the visit (one per event) and open the level scene state. Call once the level mine is built. Returns the record. */
+export function beginEvent(state, ev) {
+  const recs = pruneEvents(state);
+  const rec = recs[ev.key] = { visited: true, prize: false };
+  state.level = { kind: EVENT_LEVEL_KIND, q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed };
+  return rec;
+}
+/** Leave the event level (the visit stays used). The backpack, money and every record stay as they are. */
+export function endEvent(state) { if (state.level && state.level.kind === EVENT_LEVEL_KIND) state.level = null; }
+/** Seconds of the event's clock left inside the level (null outside an event level). */
+export function levelSecondsLeft(state) {
+  const lv = state.level;
+  if (!lv || lv.kind !== EVENT_LEVEL_KIND) return null;
+  return Math.max(0, (lv.end - playOf(state)) / 1000);
+}
+/** Has the open event level run out of time? */
+export const eventExpired = (state) => { const s = levelSecondsLeft(state); return s !== null && s <= 0; };
+
+// ---------- the prize chest ----------
+/** Is the player close enough to the event level's unopened prize chest? */
+export function nearPrize(mine) { return !!mine && mine.kind === EVENT_LEVEL_KIND && !!mine.vault && !mine.vault.opened && !!mine.vault.chest && nearChest(mine, mine.vault.chest); }
+/**
+ * Open the prize chest of the open event level: once per event (map.events[key].prize), loot with the event's tier (money x tier, gems, T2 gear chance from
+ * Harvinainen up, a Suonikartta from Legendaarinen), seeded by the event. -> { ok, loot } | { ok: false, reason: 'none' | 'opened' }
+ */
+export function openEventPrize(state, mine) {
+  const lv = state.level;
+  if (!lv || lv.kind !== EVENT_LEVEL_KIND || !mine || mine.kind !== EVENT_LEVEL_KIND) return { ok: false, reason: 'none' };
+  const rec = eventRecord(state, lv.key);
+  if (!rec) return { ok: false, reason: 'none' };
+  return openChest(state, { kind: 'event', seed: lv.seed, dist: distance({ q: lv.q, r: lv.r }, { q: 0, r: 0 }), tier: chestTier('event', state.seed, lv.tier),
+    isOpened: () => !!rec.prize, markOpened: () => { rec.prize = true; if (mine.vault) mine.vault.opened = true; } });
+}
+
+// ---------- the event shop ----------
+/** The minerals the open event's shop buys: [{ mat (index), id, have (backpack), unit (price now incl. the bonus), value (the whole stack incl. the bonus) }]. */
+export function eventShopRows(state) {
+  const lv = state.level, K = lv && EVENT_KINDS[lv.theme];
+  if (!K) return [];
+  return K.buy.map((id) => {
+    const mat = MAT_INDEX[id], have = state.backpack.items[mat] || 0;
+    return { mat, id, have, unit: r2(E.unitPrice(state, mat) * (1 + lv.bonus)), value: r2(E.quote(state, mat, have) * (1 + lv.bonus)) };
+  });
+}
+/** Sell up to n of a theme mineral from the backpack: the market sale (supply pressure, contracts and the museum bonus as at home) plus the event bonus on top. -> { sold, gained, bonus } */
+export function sellTheme(state, mat, n = Infinity) {
+  const lv = state.level, K = lv && EVENT_KINDS[lv.theme];
+  if (!K || !K.buy.some((id) => MAT_INDEX[id] === Number(mat))) return { sold: 0, gained: 0, bonus: 0 };
+  const res = E.sell(state, 'backpack', Number(mat), n), bonus = r2(res.gained * lv.bonus);
+  state.money = r2(state.money + bonus);
+  return { sold: res.sold, gained: r2(res.gained + bonus), bonus };
+}
+/** Goods of the event shop: steps (a pack of 5 at the home price) and rope / wood into the backpack (home prices). */
+export const EVENT_GOODS = [{ key: 'steps', n: E.STEPS_PER_PACK, price: E.STEP_PRICE * E.STEPS_PER_PACK }, { key: 'rope', n: 1, price: E.ROPE_PRICE }, { key: 'wood', n: 5, price: E.WOOD_PRICE * 5 }];
+/** Buy one lot of an event good. -> { ok, key, n, price } | { ok: false, reason: 'money' | 'full' | 'none' } */
+export function buyEventGood(state, key) {
+  const g = EVENT_GOODS.find((x) => x.key === key);
+  if (!g || !state.level || state.level.kind !== EVENT_LEVEL_KIND) return { ok: false, reason: 'none' };
+  if (key === 'steps') { const r = E.buySteps(state, 1); return r.ok ? { ok: true, key, n: r.steps, price: r.cost } : r; }
+  if (state.money + 1e-9 < g.price) return { ok: false, reason: 'money' };
+  if (stackWeight(state, key, g.n) > freeWeight(state, key) + 1e-9) return { ok: false, reason: 'full' };
+  state.money = r2(state.money - g.price);
+  state.backpack.items[key] = Math.round(((state.backpack.items[key] || 0) + g.n) * 1000) / 1000;
+  markSeen(state, key);
+  return { ok: true, key, n: g.n, price: g.price };
+}

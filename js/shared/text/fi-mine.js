@@ -96,4 +96,9 @@ export default {
   'mine.level.confirmLeave': 'Paina uudelleen: käynti päättyy, etkä pääse takaisin',
   'mine.level.left': 'Takaisin kartalla. Kaivos ehti sortua.',
   'mine.level.fail': 'Kaivoksen avaaminen epäonnistui.',
+  // ---- event level (phase 5, chunk 11)
+  'mine.event.enter': '{name}! Kello käy – kauppa on pinnalla, palkintoarkku pohjalla.',
+  'mine.event.confirmLeave': 'Paina uudelleen: käynti päättyy, etkä pääse takaisin',
+  'mine.event.left': 'Takaisin kartalla. Tapahtumaan ei pääse uudelleen.',
+  'mine.event.expired': 'Aika loppui! Takaisin kartalla – reppu tallessa.',
 };

@@ -11,6 +11,7 @@ import { knockPlayer, PW } from './physics.js';
 import { createZonePlan, zoneRelAt, zoneVer } from './zones.js';
 import { mineLines } from './runtime6.js';
 import { MECHANICS } from '../../map/data/quality.js';
+import { isLevelMine } from '../data/level.js';
 
 export { HEAT, CLIMATE };
 const CM = 0.05;      // magma contact margin (cells)
@@ -32,7 +33,7 @@ export const homeTemp = (d) => (d <= CLIMATE.kneeM ? CLIMATE.homeBase + CLIMATE.
 export function zoneInfo(mine, x, y) {
   if (typeof mine.zoneInfoAt === 'function') return mine.zoneInfoAt(x, y) || null;
   const zl = mine.zones;
-  if (!Array.isArray(zl) || !zl.length || mine.kind === 'abandoned' || !mine.seed) return null;
+  if (!Array.isArray(zl) || !zl.length || isLevelMine(mine) || !mine.seed) return null;
   const ver = zoneVer(mine.genVersion), key = zl.join(',') + '|' + ver;
   if (!mine.climPlan || mine.climPlanKey !== key) { mine.climPlan = createZonePlan(mine.seed, mine.w, zl, ver); mine.climPlanKey = key; }
   return zoneRelAt(mine.climPlan, Math.round(x), Math.round(y));

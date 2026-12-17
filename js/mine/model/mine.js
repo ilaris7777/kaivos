@@ -5,6 +5,7 @@ import { lodesFor, guaranteedLodes, coreLodes } from './gen6deep.js';
 import { zoneVer } from './zones.js';
 import { DEPTH6 } from '../data/depth6.js';
 import { generateAbandoned } from './genAbandoned.js';
+import { generateEvent } from './genEvent.js';
 import { initChunks, growChunks, sandStep, touch, CH } from './sand.js';
 import { updatePlayer } from './physics.js';
 import { digUpdate, aimPreview, energyTick, flushPickups, TREE_REGROW } from './dig.js';
@@ -26,10 +27,13 @@ import { TOOLS, ownsTool } from '../data/tools.js';
 import { bus } from '../../shared/bus.js';
 import { RECIPE_INDEX } from '../data/recipes.js';
 import { MAT_INDEX } from '../data/materials.js';
+import { isLevelMine } from '../data/level.js';
 
 export { CH };
 const NO_BEACONS = Object.freeze([]);
-const LEVEL_BANNED = new Set(['beacon', 'elevator']);   // plus the dynamite charge tool (see updateMine): rotten old timbers
+const LEVEL_BANNED = new Set(['beacon', 'elevator']);   // plus the dynamite charge tool in the abandoned mine (see updateMine): rotten old timbers
+const BLAST_BANNED = new Set(['abandoned']);             // level kinds that refuse explosives (the event level allows dynamite)
+export { isLevelMine };
 export const MINE_W = 160, MINE_H = 230;   // MINE_H = heightFor(DEPTH.BASE_M)
 
 // ---- creation
@@ -58,8 +62,8 @@ export function warmGenerator() {
 function assemble(f, seed, boosts, meta = {}) {
   const mine = {
     seed, boosts: boosts || {}, genVersion: meta.genVersion || GEN_VERSION, genOpts: meta.genOpts || null,   /* genOpts = what deepen() needs to make more rows (v6 dev mines only) */ biome: f.biome || 'home', zones: f.zones || null, w: f.w, h: f.h, mat: f.mat, den: f.den, build: f.build, prot: f.prot,
-    kind: f.level ? 'abandoned' : 'home',         // 'home' = the normal mine (shop, chest, museum, beacons, elevator); 'abandoned' = the level scene: none of those (see model/level.js)
-    layout: f.level || null, vault: f.vault || null, entrance: f.entrance || null, deco: f.deco || null,
+    kind: f.kind || (f.level ? 'abandoned' : 'home'),   // 'home' = the normal mine (shop, chest, museum, beacons, elevator); 'abandoned' / 'event' = a level scene: none of those (see model/level.js, model/eventLevel.js)
+    layout: f.level || null, event: f.event || null, vault: f.vault || null, entrance: f.entrance || null, deco: f.deco || null,
     halo: f.halo || null,   /* Alkemia: mineral index on the rock cells of the poor-ore halo (v6 mines with the line); runtime only, regenerated with the terrain */ lodes: f.lodes || null,     /* v6 mother lodes: [{ band, mat, rarity, x0, y0, x1, y1, n }]; band = the lode's id (state.mine.lodesSeen) */ surface: f.surface, trees: f.trees.map(t => ({ ...t })), shop: f.shop, chest: f.chest, treasure: f.treasure || null,
     player: { x: 0, y: 0, vx: 0, vy: 0, onGround: false, climbing: false, facing: 1, dropT: 0, swing: 0 },
     cam: { x: 0, y: 0 }, beacons: [], elevator: null, elevTo: null, elevReq: [], charges: [], tick: 0, digCd: 0, buildCd: 0, lastUse: false, treesChanged: false, genMs: f.ms || 0,
@@ -71,13 +75,16 @@ function assemble(f, seed, boosts, meta = {}) {
 }
 
 /** Generate a mine. Tries a module Worker, falls back to the main thread. */
-export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits }) {
-  const args = kind === 'abandoned' ? { kind, seed, biome } : { seed, w, h, boosts, unlocked, genVersion, biome, features, chamber, dev6, zones, deposits };   // the abandoned level has its own size (data/level.js) and no boosts
+/** Level generators by mine kind (a level has its own size and no boosts; the worker dispatches the same way). */
+export const LEVEL_GEN = { abandoned: generateAbandoned, event: generateEvent };
+export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier }) {
+  const lvl = !!LEVEL_GEN[kind];
+  const args = kind === 'abandoned' ? { kind, seed, biome } : kind === 'event' ? { kind, seed, theme, tier } : { seed, w, h, boosts, unlocked, genVersion, biome, features, chamber, dev6, zones, deposits };   // a level has its own size (data/level.js, data/eventLevel.js) and no boosts
   let f;
   if (typeof Worker !== 'undefined') { try { f = await fromWorker(args); } catch (e) { f = null; } }
-  if (!f) { const t0 = Date.now(); f = kind === 'abandoned' ? generateAbandoned(args) : generate(args); f.ms = Date.now() - t0; }
-  const rows = kind !== 'abandoned' && genVersion >= 6;     // row-local generator: the mine can be deepened in place
-  return assemble(f, seed, boosts, { genVersion: kind === 'abandoned' ? 5 : genVersion, genOpts: rows ? { seed: seed >>> 0, genVersion, boosts, unlocked, biome: f.biome, dev6: true, zones: f.zones || undefined, deposits: deposits || undefined, features: features || undefined } : null });
+  if (!f) { const t0 = Date.now(); f = lvl ? LEVEL_GEN[kind](args) : generate(args); f.ms = Date.now() - t0; }
+  const rows = !lvl && genVersion >= 6;     // row-local generator: the mine can be deepened in place
+  return assemble(f, seed, boosts, { genVersion: lvl ? 5 : genVersion, genOpts: rows ? { seed: seed >>> 0, genVersion, boosts, unlocked, biome: f.biome, dev6: true, zones: f.zones || undefined, deposits: deposits || undefined, features: features || undefined } : null });
 }
 
 /** Can this mine grow in place (generator v6 dev / later v6 mines)? Older mines are regenerated and their delta re-applied. */
@@ -186,7 +193,8 @@ export function updateMine(mine, state, input, dt, view) {
   const pl = state.player;
   treeTick(mine, dt);
   attachMine(mine);                                    // sales act on the home mine (Lähde, chunk 6b)
-  const lvl = mine.kind === 'abandoned';                // level scene: no beacons, elevator or explosives (the home mine's own live in state and stay untouched)
+  const lvl = isLevelMine(mine);                        // level scene: no beacons or elevator (the home mine's own live in state and stay untouched)
+  const noBlast = BLAST_BANNED.has(mine.kind);          // and no explosives in the abandoned mine (rotten timbers); the event level allows them
   mine.beacons = lvl ? NO_BEACONS : pl.beacons.placed;
   if (input.hotbar != null && input.hotbar >= 0 && input.hotbar < pl.hotbar.length) pl.sel = input.hotbar;
   const stunned = (mine.player.stun || 0) > 0, using = !!input.use && !stunned;     // a blast stuns for 1 s: no digging, placing or moving
@@ -226,8 +234,8 @@ export function updateMine(mine, state, input, dt, view) {
   // charges (B1): hold the button / push the right stick out to charge a throw (counted in sim ticks), release throws toward the aim; a tap shorter than tapT is a short lob.
   // Shift + press = precise placement on the aimed face, Crouch + press = a stick at the feet, the right mouse button cancels a charge (and then does not fire the hook).
   // A quick tap of the right stick that never pushed out keeps the old auto-placement.
-  const charge = usable && TOOLS[item].kind === 'charge' && !lvl;
-  if (lvl && usable && TOOLS[item].kind === 'charge' && using && !mine.lastUse && !stunned) bus.emit('toast', { key: 'mine.level.noPlace' });
+  const charge = usable && TOOLS[item].kind === 'charge' && !noBlast;
+  if (noBlast && usable && TOOLS[item].kind === 'charge' && using && !mine.lastUse && !stunned) bus.emit('toast', { key: 'mine.level.noPlace' });
   let swallowHook = false;
   if (charge && !stunned) {
     if (mine.throwHold == null) {

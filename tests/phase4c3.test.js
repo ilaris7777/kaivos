@@ -208,15 +208,15 @@ test('magma pockets are small, solid-rock-only, never in protected ground, and i
 
 // ---- save
 test('save v14: v13 saves migrate (nothing else changes), junk repaired, heat is not saved; since v19 the vest is gone and both instruments are free', () => {
-  assert.equal(SAVE_VERSION, 22); assert.equal(migrations.length, 21);
+  assert.equal(SAVE_VERSION, 23); assert.equal(migrations.length, 22);
   const old = newGame(5); old.v = 13; delete old.player.gadgets.coolVest; old.money = 321; old.player.gadgets.scanner = true; old.player.owned = ['drill'];
   const out = migrate({ v: 13, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 22); assert.deepEqual(out.player.gadgets, { scanner: true, thermometer: true, depthGauge: true }); assert.deepEqual(out.player.gear, { heat: 0, cold: 0 }); assert.equal(out.money, 321); assert.deepEqual(out.player.owned, ['drill']);
+  assert.equal(out.v, 23); assert.deepEqual(out.player.gadgets, { scanner: true, thermometer: true, depthGauge: true }); assert.deepEqual(out.player.gear, { heat: 0, cold: 0 }); assert.equal(out.money, 321); assert.deepEqual(out.player.owned, ['drill']);
   assert.deepEqual(newGame(1).player.gadgets, { scanner: false, thermometer: false, depthGauge: false });
   const bad = newGame(6); bad.player.gadgets = { scanner: 1, coolVest: 'yes', other: true }; assert.deepEqual(migrate({ v: 14, state: bad }).player.gadgets, { scanner: false, thermometer: true, depthGauge: true });
   const kept = newGame(7); kept.player.gadgets.coolVest = true; const ko = migrate({ v: 14, state: JSON.parse(JSON.stringify(kept)) }); assert.equal(ko.player.gadgets.coolVest, undefined); assert.deepEqual(ko.player.gear, { heat: 1, cold: 0 });
   const gone = newGame(8); gone.v = 11; delete gone.player.gadgets; assert.deepEqual(migrate({ v: 11, state: gone }).player.gadgets, { scanner: false, thermometer: true, depthGauge: true });
-  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 22); assert.equal(v1.player.gadgets.coolVest, undefined);
+  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 23); assert.equal(v1.player.gadgets.coolVest, undefined);
   assert.ok(!JSON.stringify(newGame(1)).includes('bodyHeat') && !JSON.stringify(newGame(1)).includes('heatE'));
 });
 

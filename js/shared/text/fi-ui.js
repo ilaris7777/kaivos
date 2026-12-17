@@ -155,4 +155,6 @@ export default {
   'ui.dbg.biome': 'Uusi kaivos biomissa (kaikki mineraalit auki):',
   'ui.dbg.biomeNow': 'Biomi: {biome}',
   'ui.dbg.fps': '{fps} kuvaa/s, nopeus ×{speed}',
+  'ui.ctx.prize': 'Avaa palkintoarkku',
+  'ui.ctx.eventShop': 'Tapahtuman kauppa',
 };

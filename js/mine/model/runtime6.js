@@ -2,6 +2,7 @@
 // Read from state.mine.deposits (pinned at creation, quality chunk 3b). Pure, DOM-free. A mine without such lines gets the shared frozen EMPTY object back,
 // so every caller can bail out with one test and nothing extra (no rng draw, no scan) happens.
 import { affixValues } from '../../map/data/quality.js';
+import { isLevelMine } from '../data/level.js';
 
 const NONE = Object.freeze([]);
 export const EMPTY_LINES = Object.freeze({ any: false, glint: NONE, light: NONE, cool: NONE, malmisade: 0, kaiku: 0, alkemia: 0, lahde: 0 });
@@ -25,5 +26,5 @@ export function linesOf(state) {
   }
   return out || EMPTY_LINES;
 }
-/** The lines that act inside a given mine: the abandoned level scene is a different mine and never has them. */
-export const mineLines = (mine, state) => (mine && mine.kind === 'abandoned' ? EMPTY_LINES : linesOf(state));
+/** The lines that act inside a given mine: a level scene (abandoned mine, event level) is a different mine and never has them. */
+export const mineLines = (mine, state) => (isLevelMine(mine) ? EMPTY_LINES : linesOf(state));

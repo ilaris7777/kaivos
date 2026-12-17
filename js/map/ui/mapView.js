@@ -25,9 +25,12 @@ import { wandererAt } from '../model/wanderer.js';
 import { openWanderer } from './wandererView.js';
 import { bus } from '../../shared/bus.js';
 import { canEnter, visitRecord } from '../../mine/model/level.js';
+import { activeEvents, eventAt, timeLeft, eventRecord } from '../model/events.js';
+import { canEnterEvent } from '../../mine/model/eventLevel.js';
+import { EVENT_KINDS } from '../data/events.js';
 import { qualityAt, claimTier, claimAffixes, affixesAt, activeDeposits } from '../model/quality.js';
 import { QUALITY_COLOR } from '../data/quality.js';
-import { qualityShown, qualityPending, tierLabel, depositName, affixLine, drawTierFrame, drawTierPips } from './qualityUi.js';
+import { qualityShown, qualityPending, tierLabel, tierName, depositName, affixLine, drawTierFrame, drawTierPips } from './qualityUi.js';
 import { prefersReducedMotion } from '../../shared/device.js';
 
 // biome regions: tint + pattern (colour-blind safe) + legend glyph
@@ -88,6 +91,7 @@ function injectCss() {
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const letter = (matId) => MAT_CODE[MATERIALS[matId].id] || '?';
 const matName = (id) => t('mat.' + MATERIALS[id].id);
+const mmssMs = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };   // play time left of an event
 const relicName = (id) => { const r = RELICS.find((x) => x.id === id); return r ? t(r.name) : id; };
 
 function hexPath(ctx, x, y, s) {
@@ -184,6 +188,19 @@ export function openMap(root, ctx) {
       side.appendChild(b);
     }
   }
+  /** Chunk 11: the running events (name, tier, time left in play time, distance); a tap centres the map on the event. */
+  function eventSection() {
+    const evs = activeEvents(state); if (!evs.length) return;
+    side.appendChild(el('h3', '', t('map.event.side.title')));
+    for (const ev of evs) {
+      const rec = eventRecord(state, ev.key), b = el('button', 'isle' + (rec ? ' far' : ''), t('map.event.name.' + ev.theme) + ' · ' + tierName(ev.tier)); b.type = 'button';
+      b.style.borderLeft = '4px solid ' + QUALITY_COLOR[ev.tier]; b.style.paddingLeft = '6px';
+      b.appendChild(el('small', '', rec ? t('map.event.side.visited') : t('map.event.side.row', { t: mmssMs(timeLeft(state, ev)), d: distance(ev, { q: 0, r: 0 }), n: distance(ev, state.map.pos) })));
+      b.addEventListener('click', () => { cam = toPixel(ev.q, ev.r, SIZE); dirty = true; });
+      side.appendChild(b);
+    }
+    side.appendChild(el('div', 'note', t('map.event.side.note')));
+  }
   function renderSide() {
     const open = sideOpen === null ? !narrowMap() : sideOpen;
     side.classList.toggle('hide', !open);
@@ -192,7 +209,7 @@ export function openMap(root, ctx) {
     const chNow = mapCharacter(state);
     if (charHidden && chNow && chNow.revealed) { charHidden = false; toast(t('map.character.toast', { name: chNow.name || t('map.character.plain') })); }
     // rebuild only when what it shows changed (it was rebuilt on every animation step, which also reset the picker's scroll and focus)
-    const sk = JSON.stringify([open, state.map.claims.length, state.map.off, state.map.biomes, state.map.special, state.map.caches, state.map.workshops, state.map.ancientMaps, state.mine.chamber, state.mine.features, state.map.zonesOff, state.map.useAncient, state.map.active, state.map.mythic, state.map.claims.map((c) => c.tier), state.mine.deposits, mineDepth(state), state.mine.biome, state.mine.unlocked, state.mine.boosts, isIsl ? [bridgesVersion(state), state.map.explored.length, Math.round(state.money)] : 0, chNow ? (chNow.revealed ? 'r' : chNow.n) : 0]);
+    const sk = JSON.stringify([open, state.map.claims.length, state.map.off, state.map.biomes, state.map.special, state.map.caches, state.map.workshops, state.map.ancientMaps, state.mine.chamber, state.mine.features, state.map.zonesOff, state.map.useAncient, state.map.active, state.map.mythic, state.map.claims.map((c) => c.tier), state.mine.deposits, mineDepth(state), state.mine.biome, state.mine.unlocked, state.mine.boosts, isIsl ? [bridgesVersion(state), state.map.explored.length, Math.round(state.money)] : 0, chNow ? (chNow.revealed ? 'r' : chNow.n) : 0, activeEvents(state).map((e) => e.key + (eventRecord(state, e.key) ? 'v' : '') + Math.ceil(timeLeft(state, e) / 1000)), state.map.pos]);
     if (sk === lastSideKey) return;
     lastSideKey = sk;
     side.replaceChildren(el('h3', '', t('map.side.title')),
@@ -200,6 +217,7 @@ export function openMap(root, ctx) {
     if (!state.map.claims.length && !specialSummary(state).length && !ancientMapsHeld(state)) side.appendChild(el('div', 'note', t('map.side.empty')));
     nextMine.refresh(); side.appendChild(nextMine.el);   // zone toggles, rows per mineral (quality, collection bonus, Vaihda), pipes, ancient map
     characterSection();
+    eventSection();
     if (isIsl) islandSections();
     side.appendChild(el('div', 'note', t('map.side.note')));
     side.appendChild(el('div', 'note', t('map.legend')));
@@ -404,11 +422,25 @@ export function openMap(root, ctx) {
         showClaim = true; claimKind = 'drill';
       }
     }
+    const evHere = eventAt(state, p.q, p.r);
+    if (evHere) {                                    // chunk 11: a running event on this hex (never on a find)
+      const K = EVENT_KINDS[evHere.theme], rec = eventRecord(state, evHere.key);
+      const ln = el('div', '', t('map.event.card.title', { name: t('map.event.name.' + K.id), tier: tierLabel(evHere.tier) })); ln.style.borderLeft = '4px solid ' + QUALITY_COLOR[evHere.tier]; ln.style.paddingLeft = '6px';
+      card.appendChild(ln);
+      card.appendChild(el('div', '', t('map.event.card.mats', { list: K.mats.map((m) => matName(MATERIALS.findIndex((x) => x.id === m.id))).join(', '), p: Math.round(evHere.bonus * 100) })));
+      card.appendChild(el('div', '', t('map.event.card.left', { t: mmssMs(timeLeft(state, evHere)) })));
+      if (rec) card.appendChild(el('div', 'note', t(rec.prize ? 'map.event.card.doneprize' : 'map.event.card.done')));
+      else {
+        const ce = canEnterEvent(state, p.q, p.r);
+        card.appendChild(el('div', 'note', t(ce.ok ? 'map.event.card.once' : 'map.event.card.' + ce.reason)));
+        if (ce.ok && ctx.actions.enterLevel) { showClaim = true; claimKind = 'event'; }
+      }
+    }
     const meet = wandererAt(state, p.q, p.r);
     if (meet) card.appendChild(el('div', '', t('map.wanderer.here')));
     wBtn.style.display = meet ? '' : 'none'; wBtn.disabled = !!anim;
     const atCap = claimKind === 'drill' && (state.mine.genVersion | 0) < UNCAPPED_GV && mineDepth(state) >= DEPTH.MAX_M;
-    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'cache' ? 'map.cache.claim' : claimKind === 'workshop' ? 'map.workshop.claim' : 'map.claim');
+    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'event' ? 'map.event.enter' : claimKind === 'cache' ? 'map.cache.claim' : claimKind === 'workshop' ? 'map.workshop.claim' : 'map.claim');
     claimBtn.style.display = showClaim ? '' : 'none';
     claimBtn.disabled = !!anim;
     homeBtn.disabled = !!anim;
@@ -524,6 +556,13 @@ export function openMap(root, ctx) {
       g.strokeStyle = '#7a4a1c'; g.lineWidth = 1.5; g.setLineDash([2, 2]); g.beginPath(); g.moveTo(-7, 4); g.lineTo(-2, -2); g.lineTo(3, 3); g.lineTo(7, -3); g.stroke(); g.setLineDash([]);
       g.strokeStyle = '#c0302a'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(3, -7); g.lineTo(9, -1); g.moveTo(9, -7); g.lineTo(3, -1); g.stroke();
       g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeText('Mk', 0, 9); g.fillText('Mk', 0, 9);
+    } else if (kind === 'event') {         // event (chunk 11): an 8-point sunburst (no other icon has rays) with the theme code; the tier frame / pips like a deposit; the time in a pill below
+      if (tier > 0 && drawTierFrame(g, tier, Date.now(), still || faded)) wantShimmer = true;
+      g.fillStyle = '#ffb347'; g.strokeStyle = '#111'; g.lineWidth = 2; g.lineJoin = 'round';
+      g.beginPath(); for (let i = 0; i < 16; i++) { const a = -Math.PI / 2 + i * Math.PI / 8, rr = i % 2 ? 6.5 : 13; g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = '#2a1d10'; g.beginPath(); g.arc(0, 0, 6.5, 0, 6.3); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 9px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(EVENT_KINDS[mat] ? EVENT_KINDS[mat].code : '', 0, 0.5);
+      if (tier > 0) drawTierPips(g, tier);
     } else if (kind === 'wanderer') {      // travelling merchant: violet diamond with a coin mark + text label (shape and text, not only colour)
       g.fillStyle = '#7a4fd0'; g.strokeStyle = '#fff'; g.lineWidth = 2.5;
       g.beginPath(); g.moveTo(0, -13); g.lineTo(12, 0); g.lineTo(0, 13); g.lineTo(-12, 0); g.closePath(); g.fill(); g.stroke();
@@ -687,6 +726,19 @@ export function openMap(root, ctx) {
     if (tr === undefined) { if (tierMemo.size > 30000) tierMemo.clear(); tr = qualityAt(state, q, r); tierMemo.set(k, tr); }
     return tr;
   }
+  /** Chunk 11: the running events, drawn over the hexes (also over fog: an event is announced to the whole map) with a countdown pill. */
+  function drawEvents() {
+    for (const ev of activeEvents(state)) {
+      const p = toPixel(ev.q, ev.r, SIZE), s = w2s(p.x, p.y);
+      if (s.x < -40 || s.x > W + 40 || s.y < -40 || s.y > H + 40) continue;
+      const done = !!eventRecord(state, ev.key);
+      if (done) g.globalAlpha = 0.45;
+      drawIcon('event', s.x, s.y - 2, ev.theme, ev.tier, done);
+      g.globalAlpha = 1;
+      if (done) drawIcon('claimed', s.x, s.y);
+      pill(mmssMs(timeLeft(state, ev)), s.x, s.y + 19, done ? '#aab3c6' : '#ffd75e', 10, false);
+    }
+  }
   function draw() {
     wantShimmer = false;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -752,6 +804,7 @@ export function openMap(root, ctx) {
       }
     }
     drawDecks();
+    drawEvents();
     for (const h of selPath) if (builtAt.has(nkey(h.q, h.r))) {   // the route over a bridge: drawn again on top of the deck (the sea hex drew it under)
       const pb = toPixel(h.q, h.r, SIZE), sb = w2s(pb.x, pb.y);
       hexPath(g, sb.x, sb.y, SIZE - 4); g.fillStyle = 'rgba(255,215,94,.35)'; g.fill();
@@ -782,7 +835,7 @@ export function openMap(root, ctx) {
     const pos = state.map.pos;
     if (h.q === pos.q && h.r === pos.r) { sel = null; selPath = []; updateUi(); dirty = true; return; }
     if (isIsl) { islandOverlayData(); if (ghostAt.has(nkey(h.q, h.r)) && !passableOf(state, h.q, h.r)) { selectBridgeSite(h); return; } }   // a ghost bridge counts even over fog
-    if (!isKnown(h.q, h.r)) { sel = null; selPath = []; toast(t('map.unknown')); updateUi(); dirty = true; return; }
+    if (!isKnown(h.q, h.r) && !eventAt(state, h.q, h.r)) { sel = null; selPath = []; toast(t('map.unknown')); updateUi(); dirty = true; return; }   // an event hex may be picked through the fog
     const hx = hexOf(h.q, h.r);
     if (isIsl && hx.terrain === 'sea' && !passableOf(state, h.q, h.r)) { selectBridgeSite(h); return; }   // the open sea: the nearest bridge site
     if (!passableOf(state, h.q, h.r)) { sel = h; selPath = []; toast(t('map.terrain.' + hx.terrain)); updateUi(); dirty = true; return; }
@@ -985,6 +1038,8 @@ export function openMap(root, ctx) {
       if (h.disc && h.disc.type === 'ancientMap') handleEvents([{ type: 'ancientMap', q: p.q, r: p.r }]);
     } else if (claimKind === 'abandoned') {
       if (canEnter(state, p.q, p.r).ok && ctx.actions.enterLevel) ctx.actions.enterLevel(p.q, p.r);   // main.js builds the level, closes the map and drops the player in
+    } else if (claimKind === 'event') {
+      if (canEnterEvent(state, p.q, p.r).ok && ctx.actions.enterLevel) ctx.actions.enterLevel(p.q, p.r, 'event');   // the event level (chunk 11)
     } else if (claimKind === 'cache') {
       const h = hexOf(p.q, p.r);
       if (h.disc && h.disc.type === 'cache') handleEvents([{ type: 'cache', q: p.q, r: p.r, kind: h.disc.kind }]);   // same popup and save as stepping onto it

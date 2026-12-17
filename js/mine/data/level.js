@@ -16,3 +16,8 @@ export const LEVEL = {
   EXIT_REACH: 7,             // cells either side of the entrance spot where "Takaisin kartalle" works
   ORE_WEIGHTS: ['coal', 'coal', 'coal', 'iron', 'iron', 'iron', 'copper', 'copper', 'tin', 'tin', 'quartz', 'silver', 'gold'],
 };
+// Level scene kinds (phase 4 chunk 7, phase 5 chunk 11): mines that are not the home mine. They have no storage chest, museum, beacons, elevator or deposit lines,
+// and their terrain is never saved. Add a new kind here (the next one: the mineral cache 'hoard').
+export const LEVEL_KINDS = ['abandoned', 'event'];
+/** Is this mine a level scene? */
+export const isLevelMine = (mine) => !!mine && LEVEL_KINDS.includes(mine.kind);

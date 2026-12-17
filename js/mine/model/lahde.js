@@ -10,12 +10,13 @@ import { touch } from './sand.js';
 import { isSeen } from './fog.js';
 import { linesOf } from './runtime6.js';
 import { nowMs } from './backpack.js';
+import { isLevelMine } from '../data/level.js';
 
 const SPECIAL = new Set(['ember', 'ancient', 'kimberlite', 'bogoak']);
 const SALT = 0x1a4de, TRIES = 300, MIN_BLOB = 8;
 let live = null;
 /** The mine that sales act on (the home mine; updateMine sets it every frame, tests set it directly). */
-export function attachMine(m) { live = m && m.kind !== 'abandoned' ? m : null; }
+export function attachMine(m) { live = m && !isLevelMine(m) ? m : null; }
 
 /** Where Lähde grows: the deepest placed beacon, else the player's body. */
 export function lahdeCentre(mine, state) {

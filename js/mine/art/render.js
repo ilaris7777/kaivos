@@ -615,6 +615,16 @@ export function createRenderer(canvas, mine) {
         if (!opened && mine.vault.tier) drawChestFrame(vc, mine.vault.tier, camX, camY, s);
         if (!opened) { ctx.globalAlpha = reduced ? 0.25 : 0.18 + 0.14 * Math.sin(time * 3); ctx.fillStyle = '#3ce0c8'; ctx.fillRect(Math.round((vc.x0 + 2 - camX) * s), Math.round((vc.y0 + 1 - camY) * s), Math.round(2 * s), Math.round(s)); ctx.globalAlpha = 1; }
       }
+    } else if (mine.kind === 'event') {                             // event level (chunk 11): the event shop's hut on the surface and the prize chest (tier frame, pulse) near the floor
+      const sh = mine.shop;
+      blitT(art.hut, sh.x0, sh.y - HUT.length, -1, -1, camX, camY, s);
+      const vc = mine.vault && mine.vault.chest;
+      if (vc && vc.x1 > camX - 2 && vc.x0 < camX + vw + 2) {
+        const opened = !!mine.vault.opened;
+        blitT(opened ? art.tchestOpen : art.tchest, vc.x0, vc.y0, -1, -1, camX, camY, s);
+        if (!opened && mine.vault.tier) drawChestFrame(vc, mine.vault.tier, camX, camY, s);
+        if (!opened) { ctx.globalAlpha = reduced ? 0.25 : 0.18 + 0.14 * Math.sin(time * 3); ctx.fillStyle = '#ffd75e'; ctx.fillRect(Math.round((vc.x0 + 2 - camX) * s), Math.round((vc.y0 + 1 - camY) * s), Math.round(2 * s), Math.round(s)); ctx.globalAlpha = 1; }
+      }
     } else {
     // surface props: museum (trees on its facade behind it), other trees, shop hut + sign, chest
     const msite = mine.museumSite || (mine.museumSite = museumSite(mine));   // trees on the facade (x in [x0-1, x1+1)) go BEHIND the building, the rest in front of it

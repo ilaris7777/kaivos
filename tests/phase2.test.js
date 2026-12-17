@@ -318,12 +318,12 @@ test('phase 2 list model: groups and rows', () => {
 // ---- save
 
 test('save v7-v8: biome defaults on new games and migration keeps old mines on their generator', () => {
-  assert.equal(SAVE_VERSION, 22);
+  assert.equal(SAVE_VERSION, 23);
   const s = newGame(9);
   assert.equal(s.mine.biome, 'home'); assert.equal(s.map.nextBiome, undefined); assert.equal(s.mine.genVersion, 7);
   const old = newGame(9); old.v = 6; old.mine.genVersion = 3; delete old.mine.biome; delete old.map.nextBiome; old.mine.seed = 4711;
   const out = migrate({ v: 6, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 22); assert.equal(out.mine.biome, 'home'); assert.equal(out.map.nextBiome, undefined);
+  assert.equal(out.v, 23); assert.equal(out.mine.biome, 'home'); assert.equal(out.map.nextBiome, undefined);
   assert.equal(out.mine.genVersion, 3); assert.equal(out.mine.seed, 4711);          // the mine keeps its version
   const bog = newGame(9); bog.v = 7; bog.mine.biome = 'bog'; bog.map.nextBiome = 'desert';
   const kept = migrate({ v: 7, state: JSON.parse(JSON.stringify(bog)) });
