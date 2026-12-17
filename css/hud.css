@@ -124,3 +124,10 @@ html.reduced .lode-flash { display: none; }
 @keyframes lvl-pulse { 0%, 100% { transform: translateX(-50%) scale(1); } 15% { transform: translateX(-50%) scale(1.12); } }
 html.reduced .lvl-timer.last { animation: none; }
 @media (max-width: 760px) { .lvl-timer { top: calc(var(--sat) + 64px); } .lvl-timer-label { display: none; } }
+/* the mineral cache's countdown cue (chunk 11b): a big word over the level, no pulse with reduced motion */
+.lvl-cue { position: absolute; left: 50%; top: 32%; transform: translate(-50%, -50%); font-size: clamp(40px, 9vw, 88px); font-weight: 900; color: #ffd75e; pointer-events: none; z-index: 4;
+  text-shadow: 0 3px 0 #1c1424, 0 0 12px rgba(0,0,0,.6), -2px 0 0 #1c1424, 2px 0 0 #1c1424; }
+.lvl-cue[hidden] { display: none; }
+.lvl-cue.pop { animation: lvl-cue-pop .35s ease-out; }
+@keyframes lvl-cue-pop { from { transform: translate(-50%, -50%) scale(1.5); opacity: .3; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
+html.reduced .lvl-cue.pop { animation: none; }

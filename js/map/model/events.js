@@ -61,8 +61,9 @@ export function eventCandidates(w) {
   return out;
 }
 
-function pickKind(w, S, slot, j) {
-  const ids = kindsFor(w);
+/** The kind of event j of a slot. `avoid` = the kind already running in the same slot (j = 1 never repeats j = 0's theme when another kind is valid on this map). */
+function pickKind(w, S, slot, j, avoid = null) {
+  const all = kindsFor(w), ids = avoid && all.length > 1 ? all.filter((id) => id !== avoid) : all;
   let tot = 0; for (const id of ids) tot += EVENT_KINDS[id].weight;
   let x = u(S, slot * 8 + j, 11) * tot;
   for (const id of ids) { x -= EVENT_KINDS[id].weight; if (x < 0) return id; }
@@ -84,7 +85,7 @@ export function slotEvents(w, slot) {
     while (taken.has(idx) && tries++ < cand.length) idx = (idx + 1) % cand.length;
     if (taken.has(idx)) break;
     taken.add(idx);
-    const h = cand[idx], theme = pickKind(w, S, slot, j), K = EVENT_KINDS[theme];
+    const h = cand[idx], theme = pickKind(w, S, slot, j, j > 0 && out.length ? out[0].theme : null), K = EVENT_KINDS[theme];
     const mins = EVENT.DUR_MIN[0] + Math.floor(u(S, slot * 8 + j, 21) * (EVENT.DUR_MIN[1] - EVENT.DUR_MIN[0] + 1));
     const up = u(S, slot * 8 + j, 31) < EVENT.UP_CHANCE, tier = Math.min(5, K.tier + (up ? 1 : 0));
     const start = slot * EVENT.SLOT_MS;

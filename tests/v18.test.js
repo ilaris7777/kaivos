@@ -39,7 +39,7 @@ function v17Save(seed = 4321) {
 
 // ---------- the v6 release gate ----------
 test('SAVE_VERSION 20, GEN_VERSION 7; v6 goldens (home, 2 zone lists, 2 widths, 150 / 400 m, empty and fixed deposit plan, pipe + chamber) never change', () => {
-  assert.equal(GEN_VERSION, 7); assert.equal(SAVE_VERSION, 23); assert.equal(migrations.length, 22);
+  assert.equal(GEN_VERSION, 7); assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23);
   assert.equal(Object.keys(GOLDEN6).length, Object.keys(CONFIGS).length);
   for (const [k, c] of Object.entries(CONFIGS)) {
     const f = generate({ genVersion: 6, seed: c.seed, w: c.w, h: heightFor(c.m), zones: c.zones, deposits: c.plan ? PLAN : undefined, features: c.features, chamber: c.chamber });
@@ -67,7 +67,7 @@ test('features.pipes pins the number of pipes of a v6 mine; null keeps every pip
 test('migration v17 -> v18: new fields, claims appraised, active = best claim per mineral (earliest wins a tie), old mine untouched', () => {
   const s = v17Save(), before = clone(s.mine), seed = s.seed;
   const out = migrate({ v: 17, state: clone(s) });
-  assert.equal(out.v, 23);
+  assert.equal(out.v, 24);
   assert.deepEqual(out.map.zonesOff, []); assert.equal(out.map.useAncient, false); assert.equal(out.map.mythic, null); assert.equal('nextBiome' in out.map, false);
   assert.deepEqual(out.mine.zones, []); assert.deepEqual(out.mine.deposits, {}); assert.deepEqual(out.mine.lodesSeen, []);
   for (const c of out.map.claims) {   // the appraisal = what the hex card shows

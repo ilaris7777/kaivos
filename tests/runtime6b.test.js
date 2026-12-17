@@ -46,7 +46,7 @@ function game(pins = {}) {
 }
 
 test('save version unchanged and the new lines read from the pinned deposits', () => {
-  assert.equal(SAVE_VERSION, 23);
+  assert.equal(SAVE_VERSION, 24);
   const s = game({ amber: ['runsas', 'kimallus'], gold: ['kevyt'], silver: ['viilea'], fossil: ['malmisade'] });
   const L = linesOf(s);
   assert.deepEqual([L.glint, L.light, L.cool, L.malmisade], [[mi('amber')], [mi('gold')], [mi('silver')], mi('fossil')]);

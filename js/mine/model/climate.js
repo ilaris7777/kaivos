@@ -41,6 +41,7 @@ export function zoneInfo(mine, x, y) {
 
 /** Temperature (C) of the rock at depth d (m), without local sources. `zone` = zone info at that spot (or null). */
 export function tempAt(mine, d, zone = null) {
+  if (mine.fixedTemp != null) return mine.fixedTemp;                 // a mineral-cache level (chunk 11b): a fixed 15 C
   if (zone && zone.kind === 'fells') return Math.max(CLIMATE.coldFloor, CLIMATE.coldTop - CLIMATE.coldSlope * (zone.rel / 4));
   if (zone && zone.kind === 'fellsDeep') return CLIMATE.deepFellsTemp;   // the permafrost core: cool (-3 C) whatever the depth, a resting place in the hot deep
   const vol = mine.biome === 'volcanic' || (zone && zone.kind === 'volcanic');

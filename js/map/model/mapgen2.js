@@ -511,5 +511,7 @@ export function worldInfo(seed) {
 /** Drop the per-world caches (tests that measure the cold path). */
 export function clearMapgen2Cache() { worlds.clear(); }
 
-export const CONTINENT_V2 = { hex: hexAtV3, passable: passableV3, quality: qualityV3, sites: sitesV3 };
+/** The quality distance of a hex (chunk 11b: the mineral cache's tier table): the distance from home shifted by the recipe's qualityShift, as the deposit tiers read it. */
+const qdistV3 = (seed, q, r) => Math.max(0, D0(q, r) + QDV * ready(world(seed)).rc.qualityShift);
+export const CONTINENT_V2 = { hex: hexAtV3, passable: passableV3, quality: qualityV3, qdist: qdistV3, sites: sitesV3 };
 registerMapGenerator(3, CONTINENT_V2);

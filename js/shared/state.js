@@ -11,7 +11,7 @@ import { GEN_VERSION } from '../mine/model/gen.js';
 /** Default zoom: 200 % on desktop (user-tested look), 100 % on touch phones. */
 export const defaultZoom = () => (isTouch() ? 100 : 200);
 
-export const SAVE_VERSION = 23;
+export const SAVE_VERSION = 24;
 
 /** Width in cells of a NEW pre-v6 mine: 320 on desktop, 160 on touch devices (existing mines keep theirs, state.mine.width). */
 export const newMineWidth = () => (isTouch() ? 160 : 320);
@@ -41,10 +41,10 @@ export function newGame(seed = 12345, opts = {}) {
     },
     backpack: { items: {} },
     storage: { items: { wood: 10, rope: 0 } },
-    map: { version: mapVersion, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], events: {}, ...(mapVersion === 2 ? { bridges: [] } : {}) },
+    map: { version: mapVersion, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], events: {}, hoards: {}, ...(mapVersion === 2 ? { bridges: [] } : {}) },
     mine: { seed: hash32(seed, 7, 13), genVersion: GEN_VERSION, built: 0, boosts: {}, unlocked: [], biome: 'home', zones: [], deposits: {}, lodesSeen: [], width: newMineWidth6(), elevator: null, features: { geodes: 0, pipes: 0 }, chamber: null },
-    level: null,                         // runtime only: { kind: 'abandoned' | 'event', q, r, ... } while the player is in a level scene (never saved as anything but null)
-    stats: { playMs: 0 },
+    level: null,                         // runtime only: { kind: 'abandoned' | 'event' | 'hoard', q, r, ... } while the player is in a level scene (never saved as anything but null)
+    stats: { playMs: 0, hoardBest: 0 },
     market: createMarket(seed),
     orders: createOrders(),
     wanderer: createWanderer({ seed, map: { version: mapVersion } }),

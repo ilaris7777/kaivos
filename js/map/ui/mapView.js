@@ -27,9 +27,11 @@ import { bus } from '../../shared/bus.js';
 import { canEnter, visitRecord } from '../../mine/model/level.js';
 import { activeEvents, eventAt, timeLeft, eventRecord } from '../model/events.js';
 import { canEnterEvent } from '../../mine/model/eventLevel.js';
+import { canEnterHoard } from '../../mine/model/hoard.js';
+import { hoardTier, hoardRecord, isHoardUsed } from '../model/hoardMap.js';
 import { EVENT_KINDS } from '../data/events.js';
 import { qualityAt, claimTier, claimAffixes, affixesAt, activeDeposits } from '../model/quality.js';
-import { QUALITY_COLOR } from '../data/quality.js';
+import { QUALITY_COLOR, hoardOf } from '../data/quality.js';
 import { qualityShown, qualityPending, tierLabel, tierName, depositName, affixLine, drawTierFrame, drawTierPips } from './qualityUi.js';
 import { prefersReducedMotion } from '../../shared/device.js';
 
@@ -175,7 +177,6 @@ export function openMap(root, ctx) {
     for (const k of state.map.explored) {
       const [q, r] = k.split(',').map(Number), hx = hexOf(q, r), d = hx.disc;
       if (!hx.island || !d || (q === 0 && r === 0) || takenOf(d, q, r, k)) continue;
-      if (d.type === 'mineralCache') continue;   // reserved (Tulossa)
       freeBy.set(hx.island, (freeBy.get(hx.island) || 0) + 1);
     }
     side.appendChild(el('div', 'note', '\u2691 ' + t('isle.flag')));
@@ -408,9 +409,17 @@ export function openMap(root, ctx) {
       const nx = nextWorkshopLine(state);
       if (isWorkshopClaimed(state, p.q, p.r)) { const c = workshopsOf(state).find((x) => x.q === p.q && x.r === p.r); card.appendChild(el('div', '', c && c.line ? t('map.workshopDone', { line: t('up.' + c.line) }) : t('map.workshopDoneAll'))); }
       else { card.appendChild(el('div', '', nx ? t('map.workshopNext', { line: t('up.' + nx) }) : t('map.workshopAll'))); showClaim = true; claimKind = 'workshop'; }
-    } else if (h.disc && h.disc.type === 'mineralCache') {   // reserved find of map code 3 (K3): on the map, not yet claimable
-      card.appendChild(el('div', '', t('map.' + h.disc.type)));
-      card.appendChild(el('div', 'note', t('map.soon')));
+    } else if (h.disc && h.disc.type === 'mineralCache') {   // Mineraalikätkö (chunk 11b): "Avaa kätkö" opens "Täytä kätkö" (one visit)
+      const tier = hoardTierOf(p.q, p.r), H = hoardOf(tier), rec = hoardRecord(state, p.q, p.r);
+      const ln = el('div', '', t('map.hoard.card', { tier: tierLabel(tier), pts: H.points, slots: H.slots, t: mmssMs(H.secs * 1000) })); ln.style.borderLeft = '4px solid ' + QUALITY_COLOR[tier]; ln.style.paddingLeft = '6px';
+      card.appendChild(ln);
+      card.appendChild(el('div', '', t('map.hoard.info', { cap: t('rarity.' + H.cap).toLowerCase() })));
+      if (rec) card.appendChild(el('div', 'note', t(rec.res ? 'map.hoard.done' : 'map.hoard.used')));
+      else {
+        const ce = canEnterHoard(state, p.q, p.r);
+        card.appendChild(el('div', 'note', t(ce.ok ? 'map.hoard.once' : 'map.hoard.' + ce.reason)));
+        if (ce.ok && ctx.actions.openHoard) { showClaim = true; claimKind = 'hoard'; }
+      }
     } else if (h.disc && h.disc.type === 'drill') {
       const depth = mineDepth(state);
       card.appendChild(el('div', '', t('map.drill')));
@@ -440,7 +449,7 @@ export function openMap(root, ctx) {
     if (meet) card.appendChild(el('div', '', t('map.wanderer.here')));
     wBtn.style.display = meet ? '' : 'none'; wBtn.disabled = !!anim;
     const atCap = claimKind === 'drill' && (state.mine.genVersion | 0) < UNCAPPED_GV && mineDepth(state) >= DEPTH.MAX_M;
-    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'event' ? 'map.event.enter' : claimKind === 'cache' ? 'map.cache.claim' : claimKind === 'workshop' ? 'map.workshop.claim' : 'map.claim');
+    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'event' ? 'map.event.enter' : claimKind === 'cache' ? 'map.cache.claim' : claimKind === 'workshop' ? 'map.workshop.claim' : claimKind === 'hoard' ? 'map.hoard.open' : 'map.claim');
     claimBtn.style.display = showClaim ? '' : 'none';
     claimBtn.disabled = !!anim;
     homeBtn.disabled = !!anim;
@@ -545,11 +554,14 @@ export function openMap(root, ctx) {
       g.beginPath(); g.moveTo(-6, -14); g.lineTo(-4.6, -10.4); g.lineTo(-1, -9); g.lineTo(-4.6, -7.6); g.lineTo(-6, -4); g.lineTo(-7.4, -7.6); g.lineTo(-11, -9); g.lineTo(-7.4, -10.4); g.closePath(); g.fill(); g.stroke();
       g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3;
       g.strokeText('Pa', 0, 20); g.fillText('Pa', 0, 20);
-    } else if (kind === 'mineralCache') {  // reserved find (map code 3, "Tulossa"): a crystal chest, code 'Kä', dimmed because it cannot be claimed yet
-      g.strokeStyle = '#111'; g.lineWidth = 2; g.fillStyle = '#9aa0ad';
-      g.fillRect(-10, -4, 20, 13); g.strokeRect(-10, -4, 20, 13); g.fillStyle = '#7fd0e8'; g.beginPath(); g.moveTo(-5, -4); g.lineTo(0, -12); g.lineTo(5, -4); g.closePath(); g.fill(); g.stroke();
-      g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3;
-      g.strokeText('Kä', 0, 19); g.fillText('Kä', 0, 19);
+    } else if (kind === 'mineralCache') {  // Mineraalikätkö (chunk 11b): three crystals in a rounded square (the shape carries it, not the colour), the quality frame / pips like a deposit; used: grey
+      if (tier > 0 && !faded && drawTierFrame(g, tier, Date.now(), still)) wantShimmer = true;
+      g.strokeStyle = '#111'; g.lineWidth = 2; g.lineJoin = 'round';
+      g.fillStyle = faded ? '#6c7180' : '#3a3150'; g.beginPath(); if (g.roundRect) g.roundRect(-11, -11, 22, 21, 5); else g.rect(-11, -11, 22, 21); g.fill(); g.stroke();
+      const crystal = (cx, by, hw, hh, col) => { g.fillStyle = faded ? '#b8bcc6' : col; g.beginPath(); g.moveTo(cx - hw, by); g.lineTo(cx - hw, by - hh * 0.6); g.lineTo(cx, by - hh); g.lineTo(cx + hw, by - hh * 0.6); g.lineTo(cx + hw, by); g.closePath(); g.fill(); g.stroke(); };
+      g.lineWidth = 1.4;
+      crystal(-5.5, 7, 3, 11, '#7fd0e8'); crystal(5.5, 7, 3, 12, '#c58cff'); crystal(0, 8, 3.6, 16, '#9af0a8');
+      if (tier > 0 && !faded) drawTierPips(g, tier);
     } else if (kind === 'ancientMap') {    // rolled parchment with a red cross and the code 'Mk' (shape + text, not colour alone)
       g.fillStyle = '#e8d29a'; g.strokeStyle = '#111'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(-11, -8); g.lineTo(11, -10); g.lineTo(10, 9); g.lineTo(-10, 10); g.closePath(); g.fill(); g.stroke();
@@ -708,7 +720,7 @@ export function openMap(root, ctx) {
     }
   }
   function takenOf(d, q, r, k) {          // has this find been taken already?
-    return d.type === 'deposit' ? isClaimed(state, q, r) : d.type === 'drill' ? isDrilled(state, q, r) : d.type === 'biome' ? isBiomeClaimed(state, d.biome) : d.type === 'special' ? isSpecialClaimed(state, q, r) : d.type === 'ancientMap' ? state.map.used.includes(k) : d.type === 'abandoned' ? !!visitRecord(state, q, r) : d.type === 'cache' ? isCacheClaimed(state, q, r) : d.type === 'workshop' ? isWorkshopClaimed(state, q, r) : state.map.used.includes(k);
+    return d.type === 'deposit' ? isClaimed(state, q, r) : d.type === 'drill' ? isDrilled(state, q, r) : d.type === 'biome' ? isBiomeClaimed(state, d.biome) : d.type === 'special' ? isSpecialClaimed(state, q, r) : d.type === 'ancientMap' ? state.map.used.includes(k) : d.type === 'abandoned' ? !!visitRecord(state, q, r) : d.type === 'cache' ? isCacheClaimed(state, q, r) : d.type === 'workshop' ? isWorkshopClaimed(state, q, r) : d.type === 'mineralCache' ? isHoardUsed(state, q, r) : state.map.used.includes(k);
   }
   const hexMemo = new Map();               // hexAt is pure per seed: memoise per hex (the map redraws every frame while panning)
   function hexOf(q, r) {
@@ -717,6 +729,8 @@ export function openMap(root, ctx) {
     if (!h) { if (hexMemo.size > 30000) hexMemo.clear(); h = hexAt(state, q, r); hexMemo.set(k, h); }
     return h;
   }
+  const hoardMemo = new Map();             // Mineraalikätkö tiers (pure per world)
+  function hoardTierOf(q, r) { const k = (q + 4096) * 8192 + (r + 4096); let tr = hoardMemo.get(k); if (tr === undefined) { if (hoardMemo.size > 5000) hoardMemo.clear(); tr = hoardTier(state, q, r); hoardMemo.set(k, tr); } return tr; }
   const tierMemo = new Map();              // qualityAt per hex (pure per seed; the claim's stored tier wins once it is claimed)
   function tierOf(q, r) {
     const c = state.map.claims.find((x) => x.q === q && x.r === r);
@@ -793,9 +807,9 @@ export function openMap(root, ctx) {
         else if (d.type === 'abandoned') drawIcon('abandoned', s.x, s.y);
         else if (d.type === 'cache') drawIcon('cache', s.x, s.y, d.kind, gearQuality(2), taken);
         else if (d.type === 'workshop') drawIcon('workshop', s.x, s.y);
-        else if (d.type === 'mineralCache') { g.globalAlpha = 0.6; drawIcon(d.type, s.x, s.y); }
+        else if (d.type === 'mineralCache') { g.globalAlpha = 1; drawIcon(d.type, s.x, s.y - 1, null, hoardTierOf(h.q, h.r), taken); }   // used: grey crystals + the check
         g.globalAlpha = 1;
-        if (d.type !== 'mineralCache') drawIcon(taken ? 'claimed' : 'open', s.x, s.y);   // "Tulossa": no claim ring
+        drawIcon(taken ? 'claimed' : 'open', s.x, s.y);
         if (d.type === 'deposit' && taken && activeKeys.has(k)) drawIcon('pin', s.x, s.y);
       }
       if (wandererAt(state, h.q, h.r)) wpos = { x: s.x, y: s.y - 3 };   // drawn after the hex loop so no neighbour hex covers its label
@@ -931,6 +945,9 @@ export function openMap(root, ctx) {
         popQueue.push({ kind: t('map.pop.workshop'), title: t('map.workshop'), color: '#ffd75e', lines: res.line ? [{ text: t('map.pop.workshopOpen', { line: ln }), cls: 'new' }, { text: t('up.desc.' + res.line) }] : [{ text: t('map.workshopAll') }], note: t('map.pop.workshopNote') });
         if (res.line) toast(t('map.workshop.toast', { line: ln }));
         saved = true;
+      } else if (e.type === 'mineralCache') {      // Mineraalikätkö: a find, not a claim: the card holds "Avaa kätkö" (one visit only)
+        const tier = hoardTierOf(e.q, e.r), H = hoardOf(tier);
+        popQueue.push({ kind: t('map.pop.hoard'), title: t('map.mineralCache') + ' · ' + tierName(tier), color: QUALITY_COLOR[tier], lines: [{ text: t('map.hoard.card', { tier: tierLabel(tier), pts: H.points, slots: H.slots, t: mmssMs(H.secs * 1000) }) }, { text: t('map.hoard.once'), cls: 'new' }], note: t('map.pop.hoardNote') });
       } else if (e.type === 'abandoned') {         // a find, not a claim: the card holds the button (one visit only)
         popQueue.push({ kind: t('map.pop.abandoned'), title: t('map.abandoned'), color: '#8a7a54', lines: [{ text: t('map.abandonedInfo') }, { text: t('map.abandonedOnce'), cls: 'new' }], note: t('map.pop.abandonedNote') });
       } else if (e.type === 'special') {
@@ -1038,6 +1055,8 @@ export function openMap(root, ctx) {
       if (h.disc && h.disc.type === 'ancientMap') handleEvents([{ type: 'ancientMap', q: p.q, r: p.r }]);
     } else if (claimKind === 'abandoned') {
       if (canEnter(state, p.q, p.r).ok && ctx.actions.enterLevel) ctx.actions.enterLevel(p.q, p.r);   // main.js builds the level, closes the map and drops the player in
+    } else if (claimKind === 'hoard') {
+      if (canEnterHoard(state, p.q, p.r).ok && ctx.actions.openHoard) ctx.actions.openHoard(p.q, p.r);   // main.js opens "Täytä kätkö"; only its "Aloita" uses the cache
     } else if (claimKind === 'event') {
       if (canEnterEvent(state, p.q, p.r).ok && ctx.actions.enterLevel) ctx.actions.enterLevel(p.q, p.r, 'event');   // the event level (chunk 11)
     } else if (claimKind === 'cache') {

@@ -29,7 +29,7 @@ const idx = (k) => MAT_INDEX[k];
 const allUnlocked = MATERIALS.map((m, i) => i).filter((i) => i && MATERIALS[i].rarity !== 'Common' && MATERIALS[i].cls !== 'base');
 
 test('no save / generator version change; fells is a zone kind with its data; new materials are appended with phase 5', () => {
-  assert.equal(SAVE_VERSION, 23); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 24); assert.equal(GEN_VERSION, 7);
   assert.deepEqual(BIOME_IDS.slice(0, 6), ['home', 'bog', 'karst', 'desert', 'volcanic', 'fells']); assert.equal(sanitizeBiome('fells'), 'fells');
   assert.deepEqual(zoneKinds().slice(0, 5), ['bog', 'karst', 'desert', 'volcanic', 'fells']); assert.deepEqual(sanitizeZones(['fells', 'bog']), ['bog', 'fells']);
   const f = BIOMES.fells; assert.ok(f.zoneLayers.length && f.zoneCaves && f.zoneDepth && f.zoneVeins && f.temp < 0);

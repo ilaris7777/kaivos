@@ -193,6 +193,7 @@ export function createHud(root, ctx) {
     const info = itemInfo(p.mat);
     const key = info.id;
     const entry = log.add(key, got, lost, performance.now());
+    if (p.store) entry.store = true;                 // a cache level: "+0,6 Hopea → varasto"
     let e = live.get(key), fresh = false;
     if (!e) {
       fresh = true;

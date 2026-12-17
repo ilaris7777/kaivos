@@ -41,7 +41,7 @@ export function openSettings(root, ctx) {
         ctx.onMainMenu ? h('button', { class: 'btn', type: 'button', 'data-act': 'mainmenu', text: t('ui.pause.mainMenu'), onclick: (e) => { const btn = e.currentTarget; btn.disabled = true; mainMenuFailed = false; Promise.resolve(ctx.onMainMenu()).then((ok) => { if (ok === false) { mainMenuFailed = true; render(); } }, () => { mainMenuFailed = true; render(); }); } }) : null,
         ctx.onMainMenu ? h('p', { class: 'note', text: t('ui.pause.mainMenuNote') }) : null,
         ctx.onMainMenu && mainMenuFailed ? h('p', { class: 'mn-warn', role: 'alert', 'data-act': 'mainmenu-fail', text: t('ui.pause.mainMenuFail') }) : null,
-        ctx.onLeave ? h('button', { class: 'btn', type: 'button', text: t('ui.pause.leaveLevel'), onclick: () => ctx.onLeave() }) : null)] : []),
+        ctx.onLeave ? h('button', { class: 'btn', type: 'button', text: t(ctx.leaveKey || 'ui.pause.leaveLevel'), onclick: () => ctx.onLeave() }) : null)] : []),
       h('h3', { text: t('ui.set.zoom') }),
       h('div', { class: 'seg wrap' }, ZOOMS.map((n) => h('button', { class: 'btn' + ((s.zoom || 100) === n ? ' on' : ''), type: 'button', 'aria-pressed': String((s.zoom || 100) === n),
         text: n + ' %', onclick: () => { s.zoom = n; ctx.onChange && ctx.onChange('zoom'); render(); } }))),

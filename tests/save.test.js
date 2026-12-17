@@ -15,9 +15,9 @@ test('newGame has the contract shape', () => {
   assert.deepEqual(s.player.upgrades, { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, diamondTip: 0, glint: 0, beam: 0 });
   assert.deepEqual(s.player.beacons, { owned: 0, placed: [] });
   assert.deepEqual(s.backpack, { items: {} }); assert.deepEqual(s.storage, { items: { wood: 10, rope: 0 } });
-  assert.deepEqual(s.map, { version: 1, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], events: {} });
+  assert.deepEqual(s.map, { version: 1, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], events: {}, hoards: {} });
   assert.equal(s.mine.genVersion, GEN_VERSION); assert.equal(GEN_VERSION, 7); assert.deepEqual(s.mine.unlocked, []); assert.equal(s.mine.biome, 'home'); assert.equal(s.map.nextBiome, undefined); assert.deepEqual(s.mine.zones, []); assert.deepEqual(s.mine.deposits, {}); assert.equal(s.mine.built, 0); assert.equal(typeof s.mine.seed, 'number');
-  assert.deepEqual(s.stats, { playMs: 0 });
+  assert.deepEqual(s.stats, { playMs: 0, hoardBest: 0 });
   assert.equal(s.market.tick, 0); assert.equal(s.market.surge, null); assert.equal(s.market.rates[1], 1);
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s);            // plain JSON
   assert.notDeepEqual(newGame(1).mine.seed, newGame(2).mine.seed);
@@ -25,12 +25,12 @@ test('newGame has the contract shape', () => {
 
 test('migrate passes v1 through and fills missing keys', () => {
   const s = newGame(5); s.money = 99;
-  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 23);
+  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 24);
   const out = migrate({ v: 1, state: s, mineDelta: null });
   assert.equal(out.money, 99); assert.equal(out.v, SAVE_VERSION);
   const partial = JSON.parse(JSON.stringify(s)); delete partial.stats; delete partial.settings.smartAim;
   const fixed = migrate({ v: 1, state: partial });
-  assert.deepEqual(fixed.stats, { playMs: 0 }); assert.equal(fixed.settings.smartAim, true);
+  assert.deepEqual(fixed.stats, { playMs: 0, hoardBest: 0 }); assert.equal(fixed.settings.smartAim, true);
   assert.throws(() => migrate({ v: 99, state: s }));
   assert.throws(() => migrate(null));
 });

@@ -27,8 +27,9 @@ export function describeCell(state, mine, wx, wy) {
   const tool = TOOLS[sel] && !TOOLS[sel].treesOnly ? TOOLS[sel] : TOOLS.pickaxe;   // axe / building items: judge by the pickaxe
   const s = hitStrength(tool, m, (cy - mine.surface[cx]) / 4, powerLevel(state, tool), mine.genVersion, tipLevel(state, tool));
   let price = 0;
-  if (mat.price > 0) { try { price = unitPrice(state, m) || mat.price; } catch (e) { price = mat.price; } }
-  return { kind: 'mat', name: 'mat.' + mat.id, color: mat.color, rarity: mat.rarity, price, hard: s < BOUNCE_LIMIT, unbreakable: !isFinite(mat.hardness) || !!(mine.prot && mine.prot[i]), tool: tool.name, hazard: !!mat.hazard, cls: mat.cls };
+  const hostRock = !!mine.collect && !mine.collect.only.has(m);   // a mineral cache (chunk 11b): anything but the seeded minerals gives nothing (kätkökivi)
+  if (mat.price > 0 && !hostRock) { try { price = unitPrice(state, m) || mat.price; } catch (e) { price = mat.price; } }
+  return { kind: 'mat', name: hostRock && mat.id === 'clay' ? 'mine.hoard.host' : 'mat.' + mat.id, color: mat.color, rarity: mat.rarity, price, hard: s < BOUNCE_LIMIT, unbreakable: !isFinite(mat.hardness) || !!(mine.prot && mine.prot[i]), tool: tool.name, hazard: !!mat.hazard, cls: mat.cls };
 }
 
 const fmtPrice = (n) => (n >= 10 ? n.toFixed(1) : n.toFixed(2)).replace('.', ',');

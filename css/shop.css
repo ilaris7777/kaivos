@@ -230,3 +230,26 @@
 @media (max-width:700px){.up-head{flex-wrap:wrap}.up-perk{margin-left:0;display:block;margin-top:2px;width:max-content}}
 .ws-grp{margin-top:16px;border-top:1px solid rgba(255,215,94,.35);padding-top:10px}
 .ws-locked{opacity:.75;border-style:dashed}
+
+/* Mineraalikätkö (chunk 11b): "Täytä kätkö" and "Kätkön saalis". A scrolling list with a sticky footer; a full-height sheet on a phone. */
+.shp-box.hrd-box{width:min(100%,620px);height:min(100%,760px);max-height:100%}
+.hrd-badge{padding-left:6px;font-weight:700}
+.hrd-stats{flex:none;display:flex;gap:14px;flex-wrap:wrap;padding:6px 10px;font-weight:700;font-variant-numeric:tabular-nums;background:#222839}
+.hrd-row.locked{opacity:.55}
+.hrd-nm{display:flex;align-items:center;flex-wrap:wrap;gap:0 4px}
+.hrd-sw{border:1px solid #000;flex:none}
+.hrd-sw.pat-stripes{background-image:repeating-linear-gradient(45deg,rgba(0,0,0,.35) 0 2px,transparent 2px 5px)!important}
+.hrd-sw.pat-dots{background-image:radial-gradient(rgba(0,0,0,.45) 1.2px,transparent 1.4px)!important;background-size:5px 5px!important}
+.hrd-sw.pat-sparkle{box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)}
+.hrd-in{color:#ffd75e}
+.hrd-step{display:flex;align-items:center;gap:6px;flex:none}
+.hrd-step .shp-btn{min-width:44px;padding:6px 10px;font-weight:700;white-space:nowrap}
+.hrd-n{min-width:22px;text-align:center;font-weight:800;font-size:16px;font-variant-numeric:tabular-nums}
+.hrd-foot{flex:none;border-top:1px solid #2c344b;background:#1d2230;padding:6px 10px calc(6px + env(safe-area-inset-bottom,0px))}
+.hrd-total{font-size:14px;font-weight:700;color:#ffd75e}
+.hrd-foot .shp-msg{padding:2px 0}
+.hrd-facts{display:flex;flex-direction:column;gap:4px;margin:4px 0 10px;font-size:14px}
+.hrd-big{font-size:18px;font-weight:800;color:#ffd75e}
+.hrd-reason{font-weight:700;font-size:16px}
+.hrd-val{white-space:nowrap;color:#ffd75e}
+@media (max-width:600px){.shp-box.hrd-box{height:100%;border-radius:0}.hrd-step .shp-btn{padding:6px 8px}}

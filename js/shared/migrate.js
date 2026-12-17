@@ -10,6 +10,7 @@ import { createOrders, sanitizeOrders } from '../shop/model/orders.js';
 import { sanitizeMapCode } from '../map/model/mapApi.js';
 import { sanitizeBridges } from '../map/model/bridges.js';
 import { sanitizeEvents } from '../map/model/events.js';
+import { sanitizeHoards } from '../map/model/hoardMap.js';
 import { createWanderer, sanitizeWanderer } from '../map/model/wanderer.js';
 import { sanitizeContracts } from '../shop/model/contracts.js';
 import { createMuseum, sanitizeMuseum } from '../shop/model/museum.js';
@@ -238,6 +239,14 @@ export const migrations = [
     m.events = {};
     return state;
   },
+  // v23 -> v24: Mineraalikätkö (phase 5, chunk 11b). No cache opened yet and no best cache value.
+  (state) => {
+    const m = state.map || (state.map = {});
+    m.hoards = {};
+    const st = state.stats || (state.stats = { playMs: 0 });
+    st.hoardBest = 0;
+    return state;
+  },
 ];
 
 /** map.abandoned: { 'q,r': { visited: true, opened, active } } for whole-number hexes only (a hand-edited / corrupt entry is dropped). */
@@ -300,6 +309,8 @@ export function migrate(saved) {
   out.level = null;                                                  // the level scene is runtime only: whatever a save says, it loads on the map / in the home mine
   out.map.abandoned = sanitizeAbandoned(out.map.abandoned);          // visited abandoned mines: whole hexes, { visited: true, opened: boolean }
   out.map.events = sanitizeEvents(out.map.events);                  // visited events (chunk 11): keys 'slot.j', { visited: true, prize: boolean }
+  out.map.hoards = sanitizeHoards(out.map.hoards);                  // used mineral caches (chunk 11b): whole hexes, { used, tier, alloc, plan, run, res }
+  if (out.stats && typeof out.stats === 'object') out.stats.hoardBest = Number.isFinite(out.stats.hoardBest) && out.stats.hoardBest > 0 ? Math.round(out.stats.hoardBest * 100) / 100 : 0;
   if (out.scene !== 'map' && out.scene !== 'mine') out.scene = 'mine';
   out.map.ancientMaps = Number.isFinite(out.map.ancientMaps) ? Math.min(CHAMBER.MAX_HELD, Math.max(0, Math.floor(out.map.ancientMaps))) : 0;
   const seenSp = new Set();                                          // claimed special finds: real kinds on whole hexes, once each

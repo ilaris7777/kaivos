@@ -22,10 +22,10 @@ const sample = (f) => { for (const s of SEEDS) for (let q = -14; q <= 14; q += 2
 test('code 1 API equals the direct layers (hex, full hex, passable, quality, sites)', () => {
   sample((s, q, r) => {
     const st = newGame(s);
-    assert.deepEqual(hexOf(st, q, r), M.hexAtWorkshop(s, q, r));     // chunk 10: the game's hex = hexAtFells + the workshop layer
-    assert.deepEqual(hexOf(s, q, r), M.hexAtWorkshop(s, q, r));       // a bare seed is the classic map
-    const fz = M.hexAtFells(s, q, r), x = hexOf(st, q, r);             // the workshop only lands where hexAtFells has no find: everything else is the frozen layer
-    if (x.disc && x.disc.type === 'workshop') assert.equal(fz.disc, null); else assert.deepEqual(x, fz);
+    assert.deepEqual(hexOf(st, q, r), M.hexAtHoard(s, q, r));        // chunk 10 / 11b: the game's hex = hexAtFells + the workshop layer + the mineral-cache layer
+    assert.deepEqual(hexOf(s, q, r), M.hexAtHoard(s, q, r));          // a bare seed is the classic map
+    const fz = M.hexAtFells(s, q, r), x = hexOf(st, q, r);             // the workshop and the cache only land where hexAtFells has no find: everything else is the frozen layer
+    if (x.disc && (x.disc.type === 'workshop' || x.disc.type === 'mineralCache')) assert.equal(fz.disc, null); else assert.deepEqual(x, fz);
     assert.deepEqual(fullHexOf(st, q, r), M.hexAtFull(s, q, r));
     assert.equal(passableOf(st, q, r), M.hexAt(s, q, r).passable);
     assert.equal(passableOf(st, q, r), M.hexAtBase(s, q, r).passable);
@@ -41,7 +41,7 @@ test('code 1 API equals the direct layers (hex, full hex, passable, quality, sit
 });
 
 test('code 2 / 3 without a registered generator fall back to the classic layers', () => {
-  for (const code of [2, 3]) { const st = newGame(77, { mapVersion: code }); assert.equal(st.map.version, code); assert.deepEqual(hexOf(st, 3, -2), M.hexAtWorkshop(77, 3, -2)); }
+  for (const code of [2, 3]) { const st = newGame(77, { mapVersion: code }); assert.equal(st.map.version, code); assert.deepEqual(hexOf(st, 3, -2), M.hexAtHoard(77, 3, -2)); }
 });
 
 test('code-1 pathOf equals the old A*', () => {

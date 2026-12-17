@@ -8,6 +8,7 @@ import { tuning } from '../../shared/dev/tuning.js';
 import { touch } from './sand.js';
 import { fogDug } from './fog.js';
 import { addItem } from './backpack.js';
+import { collectGain, countCleared } from './hoardRun.js';
 import { effLevel, toolValue, WORKSHOP_LINES } from '../../shop/data/upgrades.js';
 import { assistTarget, setHitStrength } from './aimassist.js';
 import { HEAT, CLIMATE } from '../data/heat.js';
@@ -299,6 +300,7 @@ export function hitCell(mine, state, tool, tx, ty, dx, dy) {
       const left = Math.round(den[i] - rem);
       if (left < crumble) {
         mat[i] = 0; den[i] = 0;
+        if (mine.collect) countCleared(state, mine, m);   // a cache level (chunk 11b): cleared seeded / host cells for "Tyhjennetty"
         if (drops) rollRockDrops(mine, rt, i, x, y, m, extraBuf);   // Mythic rules (chunk 6b): a cleared rock cell. The roll is a pure function of (mine seed, cell): digging the same cell again can never roll twice
       } else den[i] = left;   // never leave a solid cell with density 0
     }
@@ -314,6 +316,11 @@ export function hitCell(mine, state, tool, tx, ty, dx, dy) {
   for (let m = 1; m < removedBuf.length; m++) {
     if (!removedBuf[m]) continue;
     const amount = yieldAmount(removedBuf[m], m, mine.boosts);
+    if (mine.collect) {                               // a cache level (chunk 11b): seeded minerals go straight to storage at the tool's yield, host rock gives nothing
+      const got = collectGain(state, mine, m, amount);
+      if (got > 0) { if (hold) queuePickup(mine, m, MATERIALS[m].id, got, got); else reportPickup(m, MATERIALS[m].id, got, got, true); }
+      continue;
+    }
     const got = addItem(state, m, amount);
     if (hold) queuePickup(mine, m, MATERIALS[m].id, amount, got); else reportPickup(m, MATERIALS[m].id, amount, got);
   }
@@ -325,9 +332,9 @@ export function hitCell(mine, state, tool, tx, ty, dx, dy) {
   return 'ok';
 }
 /** Every gain is reported: 'pickup' for what went into the backpack (lost = part that did not fit), 'pickupLost' when nothing fit. */
-export function reportPickup(mat, id, amount, got) {
+export function reportPickup(mat, id, amount, got, store = false) {
   const lost = Math.max(0, amount - got);
-  if (got > 0) bus.emit('pickup', { mat, id, amount: got, lost: lost > 1e-9 ? lost : 0 });
+  if (got > 0) bus.emit('pickup', store ? { mat, id, amount: got, lost: 0, store: true } : { mat, id, amount: got, lost: lost > 1e-9 ? lost : 0 });   // store: went straight to storage (a cache level)
   else if (amount > 0) bus.emit('pickupLost', { mat, id, amount });
 }
 /**
@@ -345,7 +352,7 @@ export function flushPickups(mine) {
   const pend = mine.pend; mine.pendT = 0;
   if (!pend || !pend.size) return;
   for (const [mat, e] of pend) {
-    if (e.got > 0) bus.emit('pickup', { mat, id: e.id, amount: e.got, lost: e.lost > 1e-9 ? e.lost : 0 });
+    if (e.got > 0) bus.emit('pickup', mine.collect ? { mat, id: e.id, amount: e.got, lost: 0, store: true } : { mat, id: e.id, amount: e.got, lost: e.lost > 1e-9 ? e.lost : 0 });
     else if (e.lost > 0) bus.emit('pickupLost', { mat, id: e.id, amount: e.lost });
   }
   pend.clear();

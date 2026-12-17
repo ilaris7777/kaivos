@@ -13,6 +13,7 @@ export function fmtPickupAmount(n) {
 
 /** Label for an aggregated entry { n: gained, lost: did not fit }. */
 export function pickupText(e, name) {
+  if (e.n > 0 && e.store) return t('ui.pickupStore', { n: fmtPickupAmount(e.n), name });   // straight to storage (mineral cache)
   if (e.n > 0) return e.lost > 1e-9 ? t('ui.pickupPart', { n: fmtPickupAmount(e.n), name }) : t('ui.pickup', { n: fmtPickupAmount(e.n), name });
   return t('ui.pickupFull', { name });
 }

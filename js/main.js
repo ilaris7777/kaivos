@@ -23,6 +23,11 @@ import { canEnterEvent, eventLevelArgs, beginEvent, endEvent, eventExpired, leve
 import { isLevelMine } from './mine/data/level.js';
 import { createLevelTimer } from './mine/ui/levelTimer.js';
 import { openEventShop } from './shop/ui/eventShopView.js';
+import { canEnterHoard, hoardLevelArgs, validateLoadout, beginHoard, endHoard, closeInterruptedHoards } from './mine/model/hoard.js';
+import { tickHoard, hoardSecondsLeft, hoardEmptied, countdownShown } from './mine/model/hoardRun.js';
+import { hoardTier, guaranteedHoard } from './map/model/hoardMap.js';
+import { openHoardLoadout } from './mine/ui/hoardLoadout.js';
+import { openHoardResult } from './mine/ui/hoardResult.js';
 import { createRenderer, viewPx } from './mine/art/render.js';
 import { uiGet, uiSet } from './shared/uiMemory.js';
 import { mineDepth } from './map/model/claims.js';
@@ -209,6 +214,7 @@ function openPause() {
     onClose: () => { done(); save(); },
     onMainMenu: toMainMenu,
     onLeave: inLevel() ? () => { if (confirmLeave()) { closeOverlay(); exitLevel(); } } : null,     // a way out of the level from anywhere (the visit is consumed)
+    leaveKey: inLevel() && mine.kind === 'hoard' ? 'ui.pause.leaveHoard' : null,                 // a cache: "Lopeta" (confirmed by a second press)
     onChange: (key) => {
       if (key === 'cellPx' || key === 'zoom') { tuning.cellPx = state.settings.cellPx; renderer.resize(); }
       if (key === 'resolution') renderer.resize(state.settings.resolution);
@@ -228,7 +234,8 @@ function showMap() {
     state,
     actions: {
       goHomeMine: hideMap,
-      enterLevel(q, r, kind = 'abandoned') { return enterLevel(kind, q, r); },   // kind: 'abandoned' (Hylätty kaivos) | 'event' (a map event)
+      enterLevel(q, r, kind = 'abandoned', opts) { return enterLevel(kind, q, r, opts); },   // kind: 'abandoned' (Hylätty kaivos) | 'event' (a map event) | 'hoard' (opts.alloc: the cache's loadout)
+      openHoard(q, r) { return openHoardUi(q, r); },     // Mineraalikätkö: "Täytä kätkö" over the map (Aloita builds the level)
       close: hideMap,
       buySteps() { return buySteps(state, 1); },
       save() { save(); },      // mapView shows its own message from { ok, reason }
@@ -264,7 +271,7 @@ function hideMap() {
 // map closes and the level becomes the active mine; the home mine stays in memory exactly as it was. exitLevel() (the entrance's "Takaisin kartalle", the event
 // shop, the pause menu, or the event clock running out) puts it back, reopens the map on the same hex and the Kotikaivos button goes on as always. Whatever is in
 // the backpack stays there; the level's terrain is dropped. Saving always writes the home mine (saveView / saveTarget).
-// LEVELS: per kind, can(q, r) -> bool, prep(q, r) -> { args (createMine), ctx } (null = cannot), begin(q, r, ctx) records the visit, end() closes state.level.
+// LEVELS: per kind, can(q, r) -> bool, prep(q, r, opts) -> { args (createMine), ctx } (null = cannot), begin(q, r, ctx, levelMine) records the visit, end() closes state.level.
 const LEVELS = {
   abandoned: {
     can: (q, r) => canEnter(state, q, r).ok,
@@ -280,13 +287,20 @@ const LEVELS = {
     end: () => endEvent(state),
     enterToast: 'mine.event.enter', leftToast: 'mine.event.left',
   },
+  hoard: {                                       // Mineraalikätkö (chunk 11b): one visit, no resume; the loadout comes from "Täytä kätkö"
+    can: (q, r) => canEnterHoard(state, q, r).ok,
+    prep: (q, r, opts) => { const c = canEnterHoard(state, q, r), alloc = opts && opts.alloc; return c.ok && alloc && validateLoadout(state, c.tier, alloc).ok ? { args: hoardLevelArgs(state, q, r, alloc), ctx: alloc } : null; },
+    begin: (q, r, alloc, lm) => { beginHoard(state, q, r, alloc, lm.hoard ? lm.hoard.cells : {}); },
+    end: () => endHoard(state, 'quit'),
+    enterToast: 'mine.hoard.enter', leftToast: 'mine.hoard.left',
+  },
 };
 /** Close the open level's state (state.level) by its kind. */
 function endLevelState() { const L = state.level && LEVELS[state.level.kind]; if (L) L.end(); else state.level = null; }
-async function enterLevel(kind, q, r) {
+async function enterLevel(kind, q, r, opts) {
   const L = LEVELS[kind];
   if (!L || homeMine || regenerating || state.scene !== 'map' || !mine || !L.can(q, r)) return false;
-  const pr = L.prep(q, r);
+  const pr = L.prep(q, r, opts);
   if (!pr) return false;
   const wasRegen = regenerating;                  // (always false here: guarded above) restore, never force
   regenerating = true;
@@ -298,12 +312,12 @@ async function enterLevel(kind, q, r) {
   if (kind === 'event') { const c = L.prep(q, r); if (!c || c.ctx.key !== pr.ctx.key) return false; }   // the same event as the one that was built
   flushPickups(mine);
   closeMapUi();
-  L.begin(q, r, pr.ctx);
+  L.begin(q, r, pr.ctx, lm);
   homeMine = mine; mine = lm; levelDeep = false; leaveAt = -1e9;
   makeRenderer();
   lm.cam.snap = true;
   toast(L.enterToast, kind === 'event' ? { name: t('map.event.name.' + state.level.theme) } : undefined);
-  save();
+  save();                                         // a cache is used up on disk before its clock starts (the 3-second countdown)
   return true;
 }
 // A visit cut short by a tab kill / reload (map.abandoned[key].active, saved with the visit): ONE reload rebuilds the deterministic level and resumes at the entrance
@@ -331,25 +345,42 @@ async function resumeLevel() {
 let leaveAt = -1e9, levelDeep = false;          // levelDeep: the player has been well below the entrance once (the exit button stays out of the way until then)
 function confirmLeave() {
   if (!mine) return true;
-  const risky = mine.kind === 'event' ? !eventExpired(state) : mine.kind === 'abandoned' && !!mine.vault && !mine.vault.opened;
+  const risky = mine.kind === 'event' ? !eventExpired(state) : mine.kind === 'hoard' ? true : mine.kind === 'abandoned' && !!mine.vault && !mine.vault.opened;
   if (!risky) return true;
   const now = performance.now();
   if (now - leaveAt <= 2000) return true;
-  leaveAt = now; toast(mine.kind === 'event' ? 'mine.event.confirmLeave' : 'mine.level.confirmLeave');
+  leaveAt = now; toast(mine.kind === 'event' ? 'mine.event.confirmLeave' : mine.kind === 'hoard' ? 'mine.hoard.confirmLeave' : 'mine.level.confirmLeave');
   return false;
 }
-/** Leave the open level (its kind decides the bookkeeping). opts.reason 'expired': the event clock ran out (its own message). */
+/** Leave the open level (its kind decides the bookkeeping). opts.reason 'expired': the event clock ran out (its own message); a cache: 'time' | 'empty' | 'quit' (its end screen). */
 function exitLevel(opts = {}) {
   if (!homeMine || regenerating) return false;
-  const L = LEVELS[mine.kind] || LEVELS.abandoned;
+  const L = LEVELS[mine.kind] || LEVELS.abandoned, wasHoard = mine.kind === 'hoard';
   if (overlay) closeOverlay();
   refundCharges(mine, state); flushPickups(mine);   // a level's live sticks go back into the backpack; pickups still queued are reported
+  const hk = wasHoard ? endHoard(state, opts.reason || 'quit') : null;   // the cache's run closes with its reason (the units are already in storage)
   mine = homeMine; homeMine = null; endLevelState();
   makeRenderer();
-  if (levelTimer) levelTimer.update(null);
-  toast(opts.reason === 'expired' ? 'mine.event.expired' : L.leftToast);
+  if (levelTimer) { levelTimer.update(null); levelTimer.cue(null); }
+  if (!wasHoard) toast(opts.reason === 'expired' ? 'mine.event.expired' : L.leftToast);
   showMap();                                   // the same hex; Kotikaivos returns to the home mine where it was left
+  if (hk) { save(); showHoardResult(hk); }     // "Kätkön saalis" over the map
   return true;
+}
+// ---------- the mineral cache (chunk 11b): the loadout over the map, the end screen ----------
+let hoardUi = null;
+function openHoardUi(q, r) {
+  if (hoardUi || homeMine || state.scene !== 'map') return false;
+  const c = canEnterHoard(state, q, r);
+  if (!c.ok) return false;
+  hoardUi = openHoardLoadout(shopRoot, { state, tier: c.tier,
+    onCancel: () => { hoardUi = null; },                                  // "Peru": nothing is used
+    onStart: (alloc) => { hoardUi = null; enterLevel('hoard', q, r, { alloc }).then((ok) => { if (!ok) toast('mine.hoard.fail'); }); } });
+  return true;
+}
+function showHoardResult(key) {
+  if (hoardUi) { hoardUi.close(); hoardUi = null; }
+  hoardUi = openHoardResult(shopRoot, { state, key, onClose: () => { hoardUi = null; if (mapHandle && mapHandle.refresh) mapHandle.refresh(); } });
 }
 function openEventShopOverlay() {
   openOverlay('eventShop', (done) => openEventShop(shopRoot, { state, save() { save(); },
@@ -364,6 +395,7 @@ function nearWhat() {
     if (nearVault(mine)) return 'vault';
     return nearExit(mine) && (levelDeep || (mine.vault && mine.vault.opened)) ? 'exit' : null;
   }
+  if (mine.kind === 'hoard') return null;       // a mineral cache: nothing to use inside (the pause menu's "Lopeta" is the way out)
   if (mine.kind === 'event') {                  // an event level: the prize chest and the event shop (it holds the way back to the map)
     if (nearPrize(mine)) return 'prize';
     return nearShop(mine) ? 'eventShop' : null;
@@ -436,11 +468,15 @@ function simStep() {
     state.player.sel = inp.hotbar;
   }
   if (inp.wheel) for (let k = Math.abs(inp.wheel); k > 0; k--) state.player.sel = nextSlot(state.player.hotbar, state.player.sel, inp.wheel);
+  const hs = homeMine && mine.kind === 'hoard' ? tickHoard(state, STEP) : null;   // the cache clock: sim time (the pause menu and a hidden tab stop it)
+  if (hs === 'countdown') { state.stats.playMs += STEP * 1000; return; }          // "3 – 2 – 1": the level is visible, the player waits
   if (inp.interact) interact();
   updateMine(mine, state, inp, STEP, view());
   if (homeMine && !levelDeep && mine.entrance && mine.player.y >= SURFACE_ROW + 8) levelDeep = true;
   state.stats.playMs += STEP * 1000;
   if (homeMine && eventExpired(state)) exitLevel({ reason: 'expired' });   // the event clock ran out: pulled out to the map, the backpack as it is
+  else if (hs === 'time') exitLevel({ reason: 'time' });                     // the cache clock ran out: the end screen
+  else if (hs && hoardEmptied(state)) exitLevel({ reason: 'empty' });       // every seeded cell dug: "Kätkö tyhjennetty!" with the time left
 }
 // Smooth motion: the sim runs at a fixed 60 Hz, so on a 120 / 144 Hz screen a frame moves the hero 0 or 1 steps (judder). The renderer draws the hero and
 // the elevator cabin between the last two sim states (alpha = leftover time / STEP); the real positions are put back right after the draw.
@@ -480,8 +516,10 @@ function frame(now) {
     if (state.scene === 'mine') {
       drawSmooth(Math.min(1, acc / STEP));
       hud.update(state, mine, overlay ? null : nearWhat(), !overlay && storeOffered());
-      const ls = homeMine ? levelSecondsLeft(state) : null;
-      levelTimer.update(ls, ls == null ? '' : t('map.event.name.' + state.level.theme));
+      const hoard = !!homeMine && mine.kind === 'hoard', ls = homeMine ? (hoard ? hoardSecondsLeft(state) : levelSecondsLeft(state)) : null;
+      levelTimer.update(ls, ls == null ? '' : hoard ? t('mine.hoard.timer') : t('map.event.name.' + state.level.theme));
+      const cd = hoard ? countdownShown(state) : null;
+      levelTimer.cue(cd == null ? null : cd > 0 ? String(cd) : t('mine.hoard.go'));
     }
   }
   if (audio) audio.frame(dt, state.scene === 'mine' && !overlay && !regenerating);
@@ -598,6 +636,8 @@ async function boot() {
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
   window.addEventListener('pagehide', () => { save(); });
   if (saved && state.scene === 'map' && await resumeLevel()) save();   // the resume is used up on disk at once
+  const crashed = saved ? closeInterruptedHoards(state) : [];       // a cache run cut short by a reload: never resumed; its saved totals get the end screen on the map
+  if (crashed.length) save();
   loading.hidden = true;
   if (saved && state.map.appraisal) {   // migration v18: every old claim was appraised once; say what came out (one time)
     const list = state.map.appraisal.map((n, i) => (n ? n + ' × ' + tierName(i).toLowerCase() : null)).filter(Boolean).join(', ');
@@ -607,6 +647,7 @@ async function boot() {
   let perkN = 0;
   announcePerks(state, (key, vars) => { const k = ++perkN; setTimeout(() => toast(key, vars), 1200 * k); });   // old saves: one toast per perk already reached (level >= 10), one at a time; remembered in uiMemory
   if (state.scene === 'map') showMap(); else syncMode();
+  if (crashed.length) { if (state.scene !== 'map') showMap(); showHoardResult(crashed[0]); }
   requestAnimationFrame(frame);
   window.__game = { slots, saver, get state() { return state; }, get mine() { return mine; }, get homeMine() { return homeMine; }, get renderer() { return renderer; }, save, showMap, enterLevel, exitLevel,
     genBiome(biome, seed = 4242, all = true, features = null) { return regenerate(seed, { biome, all, features }); },   // debug / smoke tests: a fresh mine of a biome, every mineral unlocked
@@ -617,6 +658,15 @@ async function boot() {
       state.map.pos = { q: ev.q, r: ev.r };
       return enterLevel('event', ev.q, ev.r);
     },
+    async debugOpenHoard(alloc = null) {        // debug / smoke tests: stand on the guaranteed mineral cache (no steps spent); with alloc go straight in, else open "Täytä kätkö"
+      const g = guaranteedHoard(state); if (!g) return false;
+      if (state.scene !== 'map') showMap();
+      state.map.pos = { q: g.q, r: g.r };
+      if (!state.map.explored.includes(g.q + ',' + g.r)) state.map.explored.push(g.q + ',' + g.r);
+      if (mapHandle && mapHandle.refresh) mapHandle.refresh();
+      return alloc ? enterLevel('hoard', g.q, g.r, { alloc }) : openHoardUi(g.q, g.r);
+    },
+    hoardTier(q, r) { return hoardTier(state, q, r); },
     advanceMarket(sec) { for (let left = sec; left > 0; left -= 60) tickMarket(state, Math.min(60, left)); } };   // debug / smoke tests
 }
 

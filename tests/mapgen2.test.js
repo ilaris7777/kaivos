@@ -173,7 +173,7 @@ test('claim / travel / wanderer / quality / level flows run on a code-3 world', 
   const ab = firstOf(st, (d) => d && d.type === 'abandoned'); assert.ok(ab); assert.equal(hasMine(st, ab.q, ab.r), true); assert.ok(levelInfo(st, ab.q, ab.r));
   assert.equal(hasMine(st, dep.q, dep.r), false);
   pinNewMine(st, 123); assert.ok(st.mine.boosts);
-  // the reserved finds ("Tulossa") are on the map but cannot be claimed or stepped into anything
+  // the workshop and the mineral cache are not deposits / drills / biome sites / caches: none of those claims takes them
   for (const type of ['workshop', 'mineralCache']) {
     const w = firstOf(st, (d) => d && d.type === type); assert.ok(w, type + ' reachable'); at(w);
     assert.equal(claim(st, w.q, w.r).ok, false); assert.equal(claimDrill(st, w.q, w.r).ok, false); assert.equal(claimBiome(st, w.q, w.r).ok, false); assert.equal(claimSpecial(st, w.q, w.r).ok, false); assert.equal(claimAncientMap(st, w.q, w.r).ok, false);
@@ -183,7 +183,7 @@ test('claim / travel / wanderer / quality / level flows run on a code-3 world', 
   }
   const st2 = newGame(55, { mapVersion: 3 }); st2.player.steps = 500;
   const wk = firstOf(st2, (d) => d && d.type === 'workshop'); const route = path(st2, { q: 0, r: 0 }, wk); let evs = []; for (const h of route) evs = evs.concat(stepTo(st2, h) || []);
-  assert.ok(!evs.some((e) => e.type === 'mineralCache'));            // the mineral cache is still reserved ("Tulossa")
+  for (const e of evs.filter((x) => x.type === 'mineralCache')) assert.equal(hexOf(st2, e.q, e.r).disc.type, 'mineralCache');   // chunk 11b: the mineral cache is live (stepping on one is a find event, the card opens it)
   assert.ok(evs.some((e) => e.type === 'workshop' && e.q === wk.q && e.r === wk.r));   // chunk 10: the workshop is live, stepping on it is an event and it can be claimed
   const cw = claimWorkshop(st2, wk.q, wk.r); assert.equal(cw.ok, true); assert.equal(cw.line, 'diamondTip'); assert.equal(claimWorkshop(st2, wk.q, wk.r).reason, 'claimed');
 });

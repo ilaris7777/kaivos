@@ -625,6 +625,7 @@ export function createRenderer(canvas, mine) {
         if (!opened && mine.vault.tier) drawChestFrame(vc, mine.vault.tier, camX, camY, s);
         if (!opened) { ctx.globalAlpha = reduced ? 0.25 : 0.18 + 0.14 * Math.sin(time * 3); ctx.fillStyle = '#ffd75e'; ctx.fillRect(Math.round((vc.x0 + 2 - camX) * s), Math.round((vc.y0 + 1 - camY) * s), Math.round(2 * s), Math.round(s)); ctx.globalAlpha = 1; }
       }
+    } else if (mine.kind === 'hoard') {                             // a mineral cache (chunk 11b): a bare start ledge, nothing on the surface
     } else {
     // surface props: museum (trees on its facade behind it), other trees, shop hut + sign, chest
     const msite = mine.museumSite || (mine.museumSite = museumSite(mine));   // trees on the facade (x in [x0-1, x1+1)) go BEHIND the building, the rest in front of it
@@ -662,7 +663,7 @@ export function createRenderer(canvas, mine) {
     drawHero(state, p, camX, camY, s);
     if (chestOwned && mine.elevator) drawCabinChest(mine.elevator, camX, camY, s);   // in front of the hero: he stands in the middle of the cabin and would hide it
     particles.draw(ctx, camX, camY, s);
-    drawLight(p, camX, camY, s, vw, vh, beamLen(state));
+    if (mine.kind !== 'hoard') drawLight(p, camX, camY, s, vw, vh, beamLen(state));   // a mineral cache (chunk 11b) is fully lit
     drawCharges(state, camX, camY, s);              // after the darkness: a live charge and its warning ring must stay visible in the dark
     drawSparkles(a, b, c0, d0, p, camX, camY, s);
     if (mine.glint && mine.glint.length) drawGlints(ctx, mine.glint, { camX, camY, s, time, reduced, w: cw, h: chh });   // Kimallus: through the fog and the darkness

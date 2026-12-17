@@ -111,6 +111,7 @@ const AO = [0, 0.5, 0.62, 0.74, 0.84, 0.92, 0.97];   // multiplier by distance (
 const WALLAO = WALLS.map(ramp => [...ramp, MORTAR].map(c => AO.map((a, d) => [0, 1].map(fl => pack(mul(c, d === 0 ? 1 : Math.min(1, a * (fl ? 1.08 : 1))))))));
 // damaged cells: palette darkened in 8 steps (0.55..1)
 const DMG = 8;
+const HOARD_HOST = MAT_INDEX.clay;
 const PALDK = PALRGB.map(rgb => Array.from({ length: DMG }, (_, l) => new Uint32Array(rgb.map(c => pack(mul(c, 0.55 + 0.45 * l / (DMG - 1)))))));
 
 // build layer colours (1 ladder, 2 platform, 3 rope, 4 beacon)
@@ -515,6 +516,7 @@ export function rasterChunk(mine, k, CH, out) {
   const { w, h, mat, den, build, surface: surf } = mine;
   const cx = k % mine.cx, cy = (k / mine.cx) | 0, x0 = cx * CH, y0 = cy * CH, S = CH * TX;
   const sparks = [], vol = mine.biome === 'volcanic', old = mine.kind === 'abandoned', deco = old ? mine.deco : null;
+  const hoardHost = mine.kind === 'hoard' ? HOARD_HOST : -1;   // a mineral cache (chunk 11b): its host rock (kätkökivi, clay) is drawn darker so copper and amber read against it
   out.fill(0);
   const PI = PIBUF;
   const solid = (x, y) => (x < 0 || x >= w || y >= h) ? true : y < 0 ? false : mat[y * w + x] !== 0;
@@ -538,7 +540,7 @@ export function rasterChunk(mine, k, CH, out) {
       const id = MATERIALS[m].id, ch = h32(x * 7 + 3, y * 13 + 5);
       const aU = !solid(x, y - 1), aD = !solid(x, y + 1), aL = !solid(x - 1, y), aR = !solid(x + 1, y);
       const seam = !aU && y > 0 && mat[i - w] !== m && mat[i - w] !== 0;
-      const pal = PAL[m];
+      const pal = m === hoardHost ? PALDK[m][0] : PAL[m];
       if (SPARKLY.has(id) && (aU || aD || aL || aR)) sparks.push(i);
       const dk = den[i] < 200 ? 0.55 + den[i] / 200 * 0.45 : 1;
       if (ORES.has(id)) oreCell(id, x, y, ch, PI);

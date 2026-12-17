@@ -501,6 +501,8 @@ function islandHexesV2(seed, q, r) {
   const [a, b] = h.island.split(',').map(Number);
   return islandAt(seed, a, b).hexes;
 }
-export const ISLANDS_V2 = { hex: hexAtV2, passable: passableV2, quality: qualityV2, sites: sitesV2,
+/** The quality distance dvQ of a land hex (chunk 11b: the mineral cache's tier table reads it; the deposit tiers above are unchanged). Sea: 0. */
+function qdistV2(seed, q, r) { const W = ready(seed), h = hexAtV2(seed, q, r); return h.ring < 0 ? 0 : dvQ(W, q, r, h.ring); }
+export const ISLANDS_V2 = { hex: hexAtV2, passable: passableV2, quality: qualityV2, qdist: qdistV2, sites: sitesV2,
   islands: { site: bridgeSite, silhouette: islandSilhouette, cell: cellInfo, islandHexes: islandHexesV2 } };   // (the pure bridges model reaches these through mapApi.islandsOf)
 registerMapGenerator(2, ISLANDS_V2);

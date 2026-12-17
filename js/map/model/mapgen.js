@@ -4,7 +4,7 @@ import { MAT_INDEX } from '../../mine/data/materials.js';
 import { TERRAIN } from '../data/terrain.js';
 import { RINGS, CHANCE, RELIC_MIN_D, TOWER_RADIUS, DEPOSIT_MATS, DEPOSIT_MATS_NEW, P_NEW, DRILL_MIN_D, DRILL_GUARANTEE_D,
   BIOME_MIN_D, BIOME_SITE_RANGE, BIOME_SITE_RADIUS, BIOME_REACH_D, CHANCE2, DEPOSIT_MATS_BIOME, DEPOSIT_MATS_ANY,
-  VOLCANIC_MIN_D, VOLCANIC_REACH_D, VOLCANIC_SITE_RADIUS, VOLCANIC_NOISE, CHANCE4, SPECIAL_MIN_D, SPECIAL_GEODE_GUARANTEE, SPECIAL_PIPE_NEAR, CHANCE5, ANCIENT_MIN_D, CHANCE6, ABANDONED_MIN_D, ABANDONED_GUARANTEE, CHANCE7, CACHE_MIN_D, CACHE_GUARANTEE, CACHE_COLD_NEAR, CACHE_VOLCANIC_NEAR, CHANCE8, FELLS_MIN_D, FELLS_REACH_D, FELLS_SITE_RADIUS, FELLS_MOUNTAIN_R, FELLS_NOISE, CHANCE9, WORKSHOP_MIN_D, WORKSHOP_GUARANTEE, WORKSHOP_REACH_D, CHANCE10 } from '../data/discoveries.js';
+  VOLCANIC_MIN_D, VOLCANIC_REACH_D, VOLCANIC_SITE_RADIUS, VOLCANIC_NOISE, CHANCE4, SPECIAL_MIN_D, SPECIAL_GEODE_GUARANTEE, SPECIAL_PIPE_NEAR, CHANCE5, ANCIENT_MIN_D, CHANCE6, ABANDONED_MIN_D, ABANDONED_GUARANTEE, CHANCE7, CACHE_MIN_D, CACHE_GUARANTEE, CACHE_COLD_NEAR, CACHE_VOLCANIC_NEAR, CHANCE8, FELLS_MIN_D, FELLS_REACH_D, FELLS_SITE_RADIUS, FELLS_MOUNTAIN_R, FELLS_NOISE, CHANCE9, WORKSHOP_MIN_D, WORKSHOP_GUARANTEE, WORKSHOP_REACH_D, CHANCE10, HOARD_MIN_D, HOARD_GUARANTEE, HOARD_REACH_D, CHANCE11 } from '../data/discoveries.js';
 import { RELICS } from '../data/relics.js';
 import { distance, ring, line, key, neighbors, within } from './hex.js';
 const PHASE2_BIOMES = ['bog', 'karst', 'desert'];       // the biomes of the phase-2 overlay (the volcanic one is a separate layer on top, see volcanicSite)
@@ -416,5 +416,31 @@ export function hexAtWorkshop(seed, q, r) {
   if (h.disc || !h.passable || dist0(q, r) < WORKSHOP_MIN_D) return h;
   const s = workshopSite(seed);
   if ((s && s.q === q && s.r === r) || hash32(seed, q * 53 + 89, r * 59 + 23) / 4294967296 < CHANCE10.workshop) return { ...h, disc: { type: 'workshop' } };
+  return h;
+}
+
+// ---------- phase 5, chunk 11b: Mineraalikätkö ({type:'mineralCache'}). The game's hex of map code 1 = hexAtWorkshop plus this layer. A cache only lands on a passable hex where
+// hexAtWorkshop has NO find (so every frozen layer, fixture and workshop below stays exactly as it was), with its own hash salt; one is guaranteed at distance HOARD_GUARANTEE on a
+// reachable free hex. Its quality tier is rolled separately (map/model/hoardMap.js hoardTier). ----------
+const hoardCache = new Map();
+/** The guaranteed mineral cache of a seed ({q, r} or null): distance 9-13, reachable from home within HOARD_REACH_D, a passable hex with no find in hexAtWorkshop. */
+export function hoardSite(seed) {
+  if (hoardCache.has(seed)) return hoardCache.get(seed);
+  const rng = HOARD_GUARANTEE;
+  const cand = reachable(seed, HOARD_REACH_D).filter((h) => { const d = dist0(h.q, h.r); return d >= rng[0] && d <= rng[1] && isFree(hexAtWorkshop(seed, h.q, h.r)); }).sort(byOrder);
+  const c = cand.length ? cand[hash32(seed, 1600, 117) % cand.length] : null;
+  if (hoardCache.size > 8) hoardCache.clear();
+  const out = c ? { q: c.q, r: c.r } : null;
+  hoardCache.set(seed, out);
+  return out;
+}
+/** Does the random roll of the cache layer hit (q, r)? (0.25 % per free hex from HOARD_MIN_D; own salt) */
+export const rollsHoard = (seed, q, r) => hash32(seed, q * 67 + 0x4b1, r * 71 + 37) / 4294967296 < CHANCE11.hoard;
+/** The game's hex (map code 1): hexAtWorkshop plus the mineral cache. */
+export function hexAtHoard(seed, q, r) {
+  const h = hexAtWorkshop(seed, q, r);
+  if (h.disc || !h.passable || dist0(q, r) < HOARD_MIN_D) return h;
+  const s = hoardSite(seed);
+  if ((s && s.q === q && s.r === r) || rollsHoard(seed, q, r)) return { ...h, disc: { type: 'mineralCache' } };
   return h;
 }

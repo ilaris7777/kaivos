@@ -89,3 +89,11 @@ export const WORKSHOP_MIN_D = 12;              // random workshops from this dis
 export const WORKSHOP_GUARANTEE = [12, 16];    // the guaranteed one
 export const WORKSHOP_REACH_D = 18;            // its reachability search (a walk that stays within 18 of home)
 export const CHANCE10 = { workshop: 0.005 };   // per free hex (plan: 0.5 %)
+
+// ---- phase 5, chunk 11b: Mineraalikätkö (mineral cache, {type:'mineralCache'}), map code 1. A layer on top of hexAtWorkshop (hexAtHoard): only a passable hex with NO find after every earlier
+// layer (workshops included) can hold one, with its own hash salt, so no earlier terrain, tint or find ever changes. One is guaranteed at distance 9-13 on a reachable free hex (at least
+// Epätavallinen). Map codes 2 / 3 placed theirs in their frozen generators (the same disc type); they only became openable here.
+export const HOARD_MIN_D = 7;                  // random caches from this distance
+export const HOARD_GUARANTEE = [9, 13];        // the guaranteed one
+export const HOARD_REACH_D = 15;               // its reachability search (a walk that stays within 15 of home)
+export const CHANCE11 = { hoard: 0.0025 };     // per free hex (plan: 0.25 %)

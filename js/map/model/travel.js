@@ -55,6 +55,8 @@ export function stepTo(state, hex) {
     if (!(state.map.caches || []).some((c) => c.q === hex.q && c.r === hex.r)) events.push({ type: 'cache', q: hex.q, r: hex.r, kind: d.kind });
   } else if (d && d.type === 'workshop') {           // Mestaripaja (chunk 10): stepping on it claims it (the map view's popup), once per hex
     if (!(state.map.workshops || []).some((c) => c.q === hex.q && c.r === hex.r)) events.push({ type: 'workshop', q: hex.q, r: hex.r });
+  } else if (d && d.type === 'mineralCache') {       // Mineraalikätkö (chunk 11b): never taken by stepping on it; the card's "Avaa kätkö" opens the loadout (one visit)
+    if (!(state.map.hoards || {})[k]) events.push({ type: 'mineralCache', q: hex.q, r: hex.r });
   } else if (d && d.type === 'abandoned') {          // never taken by stepping on it: the card offers the way down (one visit per hex, model/level.js)
     if (!(state.map.abandoned || {})[k]) events.push({ type: 'abandoned', q: hex.q, r: hex.r });
   } else if (d && !state.map.used.includes(k)) {

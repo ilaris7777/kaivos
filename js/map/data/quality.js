@@ -86,3 +86,26 @@ export const pinnallinenShift = (shift, start) => Math.max(0, Math.min(shift, st
 export const amountMul = (kokoelma, runsas) => Math.min(CAPS.amount, (1 + (kokoelma || 0)) * (1 + (runsas || 0)));
 /** Yield factor: 1 + Puhdas at most x1.2. */
 export const yieldMul = (puhdas) => Math.min(CAPS.yield, 1 + (puhdas || 0));
+
+// ---- Mineraalikätkö (mineral cache, decision 8b, phase 5 chunk 11b). Tier shares (percent) over tiers 1..6 [Tavall., Epätav., Harvin., Eeppinen, Legend., Myytt.] by the
+// cache's quality distance (continent: distance from home; islands: dvQ); the first row with maxD >= the value (rows below 7 use the first row). Never Perus.
+export const HOARD_TIER = [
+  { maxD: 10, w: [50, 35, 13, 2, 0, 0] },
+  { maxD: 15, w: [25, 37, 27, 9, 2, 0] },
+  { maxD: 20, w: [10, 28, 35, 20, 6, 1] },
+  { maxD: Infinity, w: [0, 20, 33, 28, 14, 5] },
+];
+/** The guaranteed cache is at least this tier (Epätavallinen). */
+export const HOARD_GUARANTEE_TIER = 2;
+/** What a cache's tier gives, by tier index (0 = Perus is never rolled; it reads as Tavallinen): points, slots (different minerals), the highest mineral rarity, the clock (s) and the level (cells wide, rock depth in m). */
+export const HOARD = [
+  null,
+  { points: 10, slots: 2, cap: 'Rare', secs: 120, w: 112, depthM: 22 },
+  { points: 14, slots: 3, cap: 'Rare', secs: 120, w: 112, depthM: 22 },
+  { points: 20, slots: 3, cap: 'Epic', secs: 120, w: 112, depthM: 22 },
+  { points: 26, slots: 4, cap: 'Epic', secs: 120, w: 112, depthM: 22 },
+  { points: 34, slots: 5, cap: 'Legendary', secs: 120, w: 128, depthM: 25 },
+  { points: 44, slots: 6, cap: 'Legendary', secs: 150, w: 128, depthM: 25 },
+];
+/** The row of a tier (Perus and junk read as Tavallinen). */
+export const hoardOf = (tier) => HOARD[Math.min(TIER_MAX, Math.max(1, Number.isFinite(tier) ? Math.floor(tier) : 1))];

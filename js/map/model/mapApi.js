@@ -2,17 +2,18 @@
 // dispatched on the map code (state.map.version): 1 = classic continent (the frozen hexAt* layers of mapgen.js), 2 = Saaristo, 3 = Manner (new generators
 // plug in with registerMapGenerator; until one is registered a code falls back to the classic layers, so no save ever breaks).
 // `w` = the world: a state (seed + map.version) or a bare seed number (= code 1; used by seed-only helpers and tests). The hot path allocates nothing.
-import { hexAtBase, hexAtFull, hexAtWorkshop, allBiomeSites, specialSites, abandonedSite, fellsSite, cacheSites, workshopSite } from './mapgen.js';
+import { hexAtBase, hexAtFull, hexAtHoard, allBiomeSites, specialSites, abandonedSite, fellsSite, cacheSites, workshopSite, hoardSite } from './mapgen.js';
+import { distance } from './hex.js';
 import { qualityAt as qualityV1 } from './qualityV1.js';
 import { astar } from './astar.js';
 
-// A generator impl: { hex(seed,q,r), full?(seed,q,r), passable?(seed,q,r,w), quality?(seed,q,r), sites?(seed), path?(seed,from,to,w) } (only hex is required). `w` = the world (a state or a bare seed) so the islands can honour state.map.bridges.
+// A generator impl: { hex(seed,q,r), full?(seed,q,r), passable?(seed,q,r,w), quality?(seed,q,r), qdist?(seed,q,r), sites?(seed), path?(seed,from,to,w) } (only hex is required). `w` = the world (a state or a bare seed) so the islands can honour state.map.bridges.
 const V1 = {
-  hex: hexAtWorkshop,                                  // the game's hex (the fells layer and, on top, the workshop layer of chunk 10 included)
+  hex: hexAtHoard,                                     // the game's hex (the fells layer and, on top, the workshop layer of chunk 10 and the mineral-cache layer of chunk 11b included)
   full: hexAtFull,                                     // the hex without the fells tint: the biome of a level / claim scene
   passable: (seed, q, r) => hexAtBase(seed, q, r).passable,   // passability is the base terrain; no overlay changes it
   quality: qualityV1,
-  sites: (seed) => ({ biome: allBiomeSites(seed), special: specialSites(seed), abandoned: abandonedSite(seed), fells: fellsSite(seed), cache: cacheSites(seed), workshop: workshopSite(seed) }),
+  sites: (seed) => ({ biome: allBiomeSites(seed), special: specialSites(seed), abandoned: abandonedSite(seed), fells: fellsSite(seed), cache: cacheSites(seed), workshop: workshopSite(seed), mineralCache: hoardSite(seed) }),
 };
 const GEN = [null, V1, V1, V1];                        // by map code; index 0 unused
 
@@ -46,3 +47,5 @@ export function islandsOf(w) { return genOf(w).islands || null; }
 export function islandHexesOf(w, q, r) { const x = genOf(w).islands; return x ? x.islandHexes(seedOf(w), q, r) : []; }
 /** Quality tier 0..6 of the find at (q, r) (0 when the generator has no quality roll). */
 export function qualityOf(w, q, r) { const g = genOf(w); return g.quality ? g.quality(seedOf(w), q, r) : 0; }
+/** The quality distance of a hex: what a distance-keyed quality table reads (continent: the distance from home, shifted by Manner's recipe; islands: the virtual distance dvQ). */
+export function qualityDistOf(w, q, r) { const g = genOf(w); return g.qdist ? g.qdist(seedOf(w), q, r) : distance({ q, r }, { q: 0, r: 0 }); }
