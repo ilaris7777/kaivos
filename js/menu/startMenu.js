@@ -1,7 +1,9 @@
 // Start menu (aloitusvalikko): Jatka, Pelit, Uusi peli, Moninpeli (desktop, "Tulossa"), Asetukset; the slot list with rename / delete (8-s undo), export to a file and
 // import from one (0.43, js/shared/saveFile.js), and the new-game form.
 // DOM only; the slot storage is the injected manager (shared/slots.js). Keyboard: Enter / Space = Jatka, arrows move between buttons, Esc goes back.
-// openStartMenu(root, ctx) -> Promise of { kind: 'play', id } | { kind: 'new', name, seed, mapVersion }. ctx: { slots, desktop, notice, openSettings(onClose), defaultSeed() }
+// openStartMenu(root, ctx) -> Promise of { kind: 'play', id } | { kind: 'new', name, seed, mapVersion, mp? } | { kind: 'copyMp', from } | { kind: 'join' }.
+// ctx: { slots, desktop, notice, openSettings(onClose), defaultSeed() }. Moninpeli (desktop, M3): a multiplayer world is a slot of kind 'mp' hosted from this
+// machine: a new one, or one from a copy of a single-player slot ("Pohjaksi yksinpelin tallennus"; the slot itself is untouched); "Liity peliin" opens a guest tab.
 import { h } from '../shared/dom.js';
 import { t } from '../shared/i18n.js';
 import { MAX_SLOTS, UNDO_MS, NAME_MAX, defaultName, sanitizeName } from '../shared/slots.js';
@@ -119,13 +121,13 @@ export function openStartMenu(root, ctx) {
         ...notices(),
         bad ? h('button', { class: 'btn pink mn-big', type: 'button', 'data-act': 'retry-legacy', text: t('menu.retryLegacy'), onclick: retryLegacy }) : null,
         m ? h('button', { class: 'btn pink mn-big', type: 'button', 'data-act': 'continue', onclick: () => play(m.id) },
-          h('span', { class: 'mn-big-t', text: t('menu.continue') }),
+          h('span', { class: 'mn-big-t', text: t('menu.continue') + (m.kind === 'mp' ? ' · ' + t('menu.mp.badge') : '') }),
           h('span', { class: 'mn-big-s', text: t('menu.continueInfo', { name: m.name, map: t('menu.map.' + m.mapVersion), time: formatPlayTime(m.playMs), money: fmtMoney(m.money) + ' $' }) }))
           : h('p', { class: 'mn-first', text: t('menu.first') }),
         h('div', { class: 'mn-grid' },
           h('button', { class: 'btn mn-big' + (m ? '' : ' pink'), type: 'button', 'data-act': 'new', text: t('menu.new'), disabled: bad, onclick: () => setView('new', '#mn-name') }),
           h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'games', text: t('menu.gamesN', { n: data.list.length }), disabled: data.list.length === 0, onclick: () => setView('games') }),
-          ctx.desktop ? h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', disabled: true, 'aria-disabled': 'true' }, t('menu.multi'), h('span', { class: 'mn-soon', text: ' – ' + t('menu.soon') })) : null,
+          ctx.desktop ? h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'multi', text: t('menu.multi'), onclick: () => setView('multi') }) : null,
           h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'settings', text: t('menu.settings'), onclick: openSettings }),
           ...nav),
         h('div', { class: 'mn-row mn-tools' }, importBtn('small')),
@@ -136,7 +138,7 @@ export function openStartMenu(root, ctx) {
     // ---- slot list
     function card(m) {
       const nameBox = h('div', { class: 'mn-name' });
-      const showName = () => nameBox.replaceChildren(...[h('h3', { text: m.name }), m.id === data.last ? h('span', { class: 'mn-badge', text: t('menu.card.last.badge') }) : null].filter(Boolean));
+      const showName = () => nameBox.replaceChildren(...[h('h3', { text: m.name }), m.kind === 'mp' ? h('span', { class: 'mn-badge mn-mp', title: t('menu.mp.badgeTip'), text: t('menu.mp.badge') }) : null, m.id === data.last ? h('span', { class: 'mn-badge', text: t('menu.card.last.badge') }) : null].filter(Boolean));
       showName();
       const renameBtn = h('button', { class: 'btn small', type: 'button', text: t('menu.rename'), 'data-act': 'rename' });
       renameBtn.onclick = () => {
@@ -155,7 +157,7 @@ export function openStartMenu(root, ctx) {
           h('p', { class: 'mn-meta' }, [t('menu.map.' + m.mapVersion), t('menu.card.time', { t: formatPlayTime(m.playMs) }), t('menu.card.money', { n: fmtMoney(m.money) }), t('menu.card.depth', { n: m.depthM })].join(' · ')),
           h('p', { class: 'mn-meta muted' }, [t('menu.card.last', { d: fmtDate(m.updated) }), t('menu.card.seed', { n: m.seed }), m.bytes ? t('menu.card.size', { n: Math.max(1, Math.round(m.bytes / 1000)) }) : null].filter(Boolean).join(' · ')),
           h('div', { class: 'mn-actions' },
-            h('button', { class: 'btn small pink', type: 'button', text: t('menu.play'), 'data-act': 'play', onclick: () => play(m.id) }),
+            h('button', { class: 'btn small pink', type: 'button', text: m.kind === 'mp' ? t('menu.mp.host') : t('menu.play'), 'data-act': 'play', onclick: () => play(m.id) }),
             renameBtn,
             h('button', { class: 'btn small', type: 'button', text: t('menu.export'), title: t('menu.export.tip'), 'data-act': 'export', onclick: () => doExport(m) }),
             h('button', { class: 'btn small', type: 'button', text: t('menu.delete'), 'data-act': 'delete', onclick: () => askDelete(m) }))));
@@ -196,8 +198,31 @@ export function openStartMenu(root, ctx) {
       render(); focusFirst(view === 'main' ? '[data-act="new"]' : null);
     }
 
+    // ---- multiplayer (M3): worlds hosted from this machine, a new world (fresh or from a copy of a single-player slot), join a host's game
+    function renderMulti() {
+      const worlds = data.list.filter((m) => m.kind === 'mp'), solo = data.list.filter((m) => m.kind !== 'mp'), full = data.list.length >= MAX_SLOTS, bad = blocked();
+      const copyRow = (m) => h('li', { class: 'mn-copy', 'data-id': m.id }, mapIcon(m.mapVersion),
+        h('div', { class: 'mn-card-body' }, h('h3', { text: m.name }), h('p', { class: 'mn-meta' }, [t('menu.card.time', { t: formatPlayTime(m.playMs) }), t('menu.card.money', { n: fmtMoney(m.money) }), t('menu.card.depth', { n: m.depthM })].join(' · '))),
+        h('button', { class: 'btn small', type: 'button', 'data-act': 'copy-mp', text: t('menu.mp.copy'), disabled: full || bad, title: t('menu.mp.copyTip'), onclick: () => finish({ kind: 'copyMp', from: m.id }) }));
+      return [
+        h('div', { class: 'overlay-head' }, h('h2', { text: t('menu.mp.title') }), h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => setView('main') })),
+        ...notices(),
+        h('p', { class: 'note', text: t('menu.mp.intro') }),
+        h('div', { class: 'mn-grid' },
+          h('button', { class: 'btn pink mn-big', type: 'button', 'data-act': 'new-mp', text: t('menu.mp.new'), disabled: full || bad, onclick: () => setView('newmp', '#mn-name') }),
+          h('button', { class: 'btn mn-big', type: 'button', 'data-act': 'join', text: t('menu.mp.join'), title: t('menu.mp.joinTip'), onclick: () => finish({ kind: 'join' }) })),
+        full ? h('p', { class: 'mn-warn', role: 'alert', text: t('menu.new.full') }) : null,
+        h('h3', { text: t('menu.mp.worlds') }),
+        worlds.length ? h('ul', { class: 'mn-cards' }, worlds.map(card)) : h('p', { class: 'muted', text: t('menu.mp.noWorlds') }),
+        h('h3', { text: t('menu.mp.fromSolo') }),
+        h('p', { class: 'note', text: t('menu.mp.fromSoloNote') }),
+        solo.length ? h('ul', { class: 'mn-cards' }, solo.map(copyRow)) : h('p', { class: 'muted', text: t('menu.mp.noSolo') }),
+      ];
+    }
+
     // ---- new game
     function renderNew() {
+      const mp = view === 'newmp';
       const full = data.list.length >= MAX_SLOTS;
       const name = h('input', { id: 'mn-name', class: 'mn-input', type: 'text', maxlength: String(NAME_MAX), 'aria-label': t('menu.new.name') });
       name.value = defaultName(data.list);
@@ -208,7 +233,7 @@ export function openStartMenu(root, ctx) {
         e.preventDefault(); if (full) return;
         const typed = parseSeed(seed.value);
         const picked = form.querySelector('input[name="map"]:checked');
-        finish({ kind: 'new', name: sanitizeName(name.value) || defaultName(data.list), seed: typed === null ? ctx.defaultSeed() : typed, mapVersion: newMapCode(picked && picked.value) });
+        finish({ kind: 'new', name: sanitizeName(name.value) || defaultName(data.list), seed: typed === null ? ctx.defaultSeed() : typed, mapVersion: newMapCode(picked && picked.value), ...(mp ? { mp: true } : {}) });
       } },
         h('label', { for: 'mn-name', text: t('menu.new.name') }), name,
         h('fieldset', { class: 'mn-fs' }, h('legend', { text: t('menu.new.map') }),
@@ -217,16 +242,16 @@ export function openStartMenu(root, ctx) {
         h('label', { for: 'mn-seed', text: t('menu.new.seed') }), h('div', { class: 'mn-row' }, seed, roll),
         h('p', { class: 'note', text: t('menu.new.seedNote') }),
         full ? h('p', { class: 'mn-warn', role: 'alert', text: t('menu.new.full') }) : null,
-        h('div', { class: 'mn-actions' }, start, h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => setView('main') })));
-      return [h('div', { class: 'overlay-head' }, h('h2', { text: t('menu.new.title') })), ...notices(), form];
+        h('div', { class: 'mn-actions' }, start, h('button', { class: 'btn', type: 'button', text: t('menu.back'), 'data-act': 'back', onclick: () => setView(mp ? 'multi' : 'main') })));
+      return [h('div', { class: 'overlay-head' }, h('h2', { text: t(mp ? 'menu.mp.newTitle' : 'menu.new.title') })), ...notices(), mp ? h('p', { class: 'note', text: t('menu.mp.newNote') }) : null, form];
     }
 
-    function render() { box.replaceChildren(...(view === 'games' ? renderGames() : view === 'new' ? renderNew() : renderMain()).filter(Boolean)); }
+    function render() { box.replaceChildren(...(view === 'games' ? renderGames() : view === 'new' || view === 'newmp' ? renderNew() : view === 'multi' ? renderMulti() : renderMain()).filter(Boolean)); }
 
     function onKey(e) {
       if (modal || finished) return;
       const tgt = e.target, tag = tgt && tgt.tagName;
-      if (e.key === 'Escape') { if (view !== 'main') { e.preventDefault(); e.stopPropagation(); setView('main'); } return; }
+      if (e.key === 'Escape') { if (view !== 'main') { e.preventDefault(); e.stopPropagation(); setView(view === 'newmp' ? 'multi' : 'main'); } return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         const btns = [...box.querySelectorAll('button:not([disabled]):not([hidden])')]; if (!btns.length) return;

@@ -257,6 +257,8 @@ export const migrations = [
     u.wedgeDepth = 0; u.swingPower = 0;
     return state;
   },
+  // v25 -> v26 (multiplayer M3): a save blob may be a multiplayer world (kind 'mp': party + cash log next to the state, js/shared/mpWorld.js). The state itself is unchanged.
+  (state) => state,
 ];
 
 /** map.abandoned: { 'q,r': { visited: true, opened, active } } for whole-number hexes only (a hand-edited / corrupt entry is dropped). */

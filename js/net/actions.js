@@ -15,6 +15,9 @@ import { isLevelMine } from '../mine/data/level.js';
 import { playerCtx, HOST_ID } from '../shared/party.js';
 import { playerIndex } from '../mine/model/players.js';
 import { int, num, str } from './protocol.js';
+import { TOOLS, ownsTool } from '../mine/data/tools.js';
+import { RECIPE_INDEX } from '../mine/data/recipes.js';
+import { dropItem } from '../mine/model/backpack.js';
 
 /** Actions only the host may take (decision 5): the map token, bridges, the next mine, levels, map steps, the museum's grants (paid once per world, by donation). */
 export const HOST_ONLY = Object.freeze(['newMine', 'mapMove', 'buildBridge', 'enterLevel', 'buySteps', 'claim', 'museumGrant', 'acceptOffer', 'buyStepPack']);
@@ -23,6 +26,18 @@ const mat = (v) => { const m = int(v, 1, MATERIALS.length - 1); return m != null
 const count = (v, max = 100) => int(v, 1, max);
 const src = (v) => (v === 'storage' ? 'storage' : 'backpack');
 const fail = (reason) => ({ ok: false, reason });
+/** A guest's own hotbar layout (inventory drag, crafting menu): same length, each slot empty or an owned tool / a recipe, no item twice. */
+function cleanHotbar(s, p) {
+  const cur = s.player.hotbar, hb = p.hotbar;
+  if (!Array.isArray(hb) || hb.length !== cur.length) return null;
+  const seen = new Set(), out = [];
+  for (const v of hb) {
+    if (v === null) { out.push(null); continue; }
+    if (typeof v !== 'string' || v.length > 16 || seen.has(v) || !((TOOLS[v] && ownsTool(s, v)) || Object.prototype.hasOwnProperty.call(RECIPE_INDEX, v))) return null;
+    seen.add(v); out.push(v);
+  }
+  return out;
+}
 
 // where: 'shop' | 'chest' | 'museum' | 'beacon' | 'elevator' | null (anywhere in the home mine)
 const ACTIONS = {
@@ -38,7 +53,11 @@ const ACTIONS = {
   buyTool: { where: 'shop', run: (s, p) => E.buyTool(s, str(p.id, 16)) },
   buyGadget: { where: 'shop', run: (s, p) => E.buyGadget(s, str(p.id, 16)) },
   deliverOrder: { where: 'shop', run: (s, p) => { const id = int(p.id, 0, 1e9); if (id == null) return fail('param'); const r = deliver(s, id); return r.given > 0 ? { ok: true, ...r } : fail('none'); } },
-  storeAll: { where: 'chest', run: (s) => { E.storeAll(s); return { ok: true }; } },
+  storeAll: { where: ['chest', 'shop'], run: (s) => { E.storeAll(s); return { ok: true }; } },
+  storeOne: { where: 'shop', run: (s, p) => { const m = mat(p.mat); return m == null ? fail('param') : { ok: true, moved: E.storeOne(s, m) }; } },
+  buyUpgradesMax: { where: 'shop', run: (s, p) => { const line = str(p.line, 24); if (!lineDef(line) || !E.visibleLines(s).includes(line)) return fail('param'); const prefer = Array.isArray(p.prefer) ? p.prefer.slice(0, 6).map((v) => int(v, 0, MATERIALS.length - 1, null)) : []; return E.buyUpgradesMax(s, line, prefer); } },
+  drop: { where: null, level: true, run: (s, p) => { const k = str(p.key, 24); if (!k || !Object.prototype.hasOwnProperty.call(s.backpack.items, k)) return fail('param'); const n = p.n === 'all' || p.n === undefined ? Infinity : num(p.n, 0.001, 1e9, NaN); if (!(n > 0)) return fail('param'); return { ok: true, dropped: dropItem(s, k, n) }; } },
+  setHotbar: { where: null, level: true, run: (s, p) => { const hb = cleanHotbar(s, p); if (!hb) return fail('param'); s.player.hotbar = hb; const sel = int(p.sel, 0, hb.length - 1); if (sel != null) s.player.sel = sel; return { ok: true }; } },
   takeFromStorage: { where: 'chest', run: (s) => ({ ok: true, moved: E.takeFromStorage(s) }) },
   donate: { where: 'museum', run: (s, p) => { const m = mat(p.mat); return m == null ? fail('param') : donate(s, m); } },
   beaconHome: { where: 'beacon', run: (s, p, mine, body) => { teleportToShop(mine, body); return { ok: true }; } },
@@ -50,6 +69,7 @@ export const ACTION_NAMES = Object.freeze(Object.keys(ACTIONS));
 
 function at(mine, where, body) {
   if (!where) return true;
+  if (Array.isArray(where)) return where.some((w) => at(mine, w, body));
   if (where === 'shop') return nearShop(mine, body);
   if (where === 'chest') return nearChest(mine, body);
   if (where === 'museum') return nearMuseum(mine, body);

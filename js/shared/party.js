@@ -9,6 +9,7 @@
 // The extra slices are runtime only: they live in a WeakMap keyed by the state object (never on the state itself, so JSON / structured-clone saves stay
 // exactly as before). The networking step (M3) persists them per player.
 import { newGame } from './state.js';
+import { ALL_LINES, WORKSHOP_ORDER } from '../shop/data/upgrades.js';
 
 /** Id of the host / single player: its slice is state.player + state.backpack themselves. */
 export const HOST_ID = 'p0';
@@ -38,7 +39,8 @@ function makeView(state, slice) {
 /** Fresh per-player part for a new guest: the default hotbar, no upgrades or tools, an empty backpack; the team-wide parts are the host's. */
 export function newPlayerSlice(state) {
   const fresh = newGame(state.seed >>> 0).player;
-  const player = { ...fresh, upgrades: { ...fresh.upgrades }, owned: [], gadgets: { ...fresh.gadgets }, steps: 0 };
+  const upgrades = { ...fresh.upgrades }; for (const k of [...ALL_LINES, ...WORKSHOP_ORDER]) if (upgrades[k] === undefined) upgrades[k] = 0;   // every line, as a loaded save has them (a saved slice reads back the same)
+  const player = { ...fresh, upgrades, owned: [], gadgets: { ...fresh.gadgets }, steps: 0 };
   for (const k of SHARED_PLAYER_KEYS) if (state.player && state.player[k] !== undefined) player[k] = state.player[k];
   return { player, backpack: { items: {} } };
 }

@@ -18,6 +18,7 @@ import { uiGet, uiSet } from '../../shared/uiMemory.js';
 import { sellRows, applyView, shelvesOf, shelfStats, groupRows, SORTS, DEFAULT_DIR } from '../model/listModel.js';
 import { createNextMine, newMineDepthText } from '../../map/ui/nextMine.js';
 import { readView, searchBox, shelfChips, sortSelect, sortPills, ownToggle } from './shopControls.js';
+import { localEconomy } from '../../net/econPort.js';
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -46,8 +47,19 @@ function sparkline(hist) {
 }
 const matName = (id) => t('mat.' + MATERIALS[id].id);
 
+/** Why a guest's request failed (the host's answer, js/net/actions.js): shown in the shop's message line. */
+const REMOTE_FAIL = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', timeout: 'net.actFail', left: 'net.actFail', error: 'net.actFail', notReady: 'net.actFail', rate: 'net.actFail', gone: 'net.actFail', level: 'net.hostOnly', param: 'net.actFail', bad: 'net.actFail' };
+
+/**
+ * ctx: { state, mine, actions: { close, save, toMap?, teleportToBeacon(i), newMine? }, econ? }. econ: the economy port (js/net/econPort.js): the shop changes the
+ * game only through it. Default: the local model on ctx.state (single player, host). A multiplayer guest passes remoteEconomy(client): every button asks the
+ * host, the buttons stay disabled until the answer, and the screen follows the guest's copy of the state (team cash, shared market, own backpack). An action
+ * missing from ctx.actions (toMap, newMine for a guest) is shown as host-only.
+ */
 export function openShop(root, ctx) {
   const state = ctx.state;
+  const econ = ctx.econ || localEconomy(state), remote = !!econ.remote;
+  let closed = false, busy = false;
   const keyVars = () => { const b = resolveBindings(state.settings && state.settings.bindings), k = (a) => codeLabel(b[a][0]); return { up: k('up'), down: k('crouch'), left: k('left'), right: k('right'), jump: b.jump[0] === 'Space' ? 'välilyönti' : k('jump'), scan: k('scan') }; };   // the current key labels in descriptions
   let tab = uiGet('shop.tab', 'sell');            // reopen on the tab (and scroll) the player left
   let msg = '';
@@ -70,9 +82,30 @@ export function openShop(root, ctx) {
     return b;
   }
   function act(res, okKey, failKeys) {
-    msg = res && res.ok === false ? t(failKeys[res.reason] || 'shop.goods.noMoney') : okKey ? t(okKey) : '';
+    msg = res && res.ok === false ? t(failKeys[res.reason] || REMOTE_FAIL[res.reason] || 'shop.goods.noMoney') : okKey ? t(okKey) : '';
     if (okKey && !(res && res.ok === false)) bus.emit('sfx', { id: okKey === 'shop.up.bought' ? 'upgrade' : 'buy' });
     render();
+  }
+  /** A port call's result: at once (local), or when the host answers (remote: every button is disabled meanwhile, and the answer is also a toast). */
+  function run(res, fn) {
+    if (!res || typeof res.then !== 'function') { fn(res); return; }
+    busy = true; setBusy();
+    const done = (r) => {
+      busy = false;
+      if (closed) return;
+      r = r && typeof r === 'object' ? r : { ok: false, reason: 'error' };
+      fn(r); setBusy();
+      if (msg) bus.emit('toast', { key: 'net.shopResult', vars: { msg } });
+    };
+    res.then(done, () => done(null));
+  }
+  function setBusy() {
+    box.classList.toggle('busy', busy);
+    for (const b of box.querySelectorAll('button')) {
+      const k = b.dataset.key || '';
+      if (k === 'close' || k.startsWith('tab:')) continue;
+      if (busy) { if (!b.disabled) { b.disabled = true; b.dataset.wait = '1'; } } else if (b.dataset.wait) { b.disabled = false; delete b.dataset.wait; }
+    }
   }
 
   // ---- market tab: ONE table. Rows show backpack (Määrä) and storage (Varastossa); "Myy kaikki" touches the backpack only.
@@ -92,6 +125,7 @@ export function openShop(root, ctx) {
   };
 
   function doSold(res, name) {
+    if (res && res.ok === false && !(res.sold > 0)) { act(res, '', {}); return; }
     if (res.sold > 0) bus.emit('sfx', { id: 'sell' });
     msg = res.sold > 0
       ? (name ? t('shop.sell.soldMsg', { n: fmt(res.sold), name, g: fmt(res.gained) }) : t('shop.sell.soldAny', { n: fmt(res.sold), g: fmt(res.gained) }))
@@ -105,8 +139,8 @@ export function openShop(root, ctx) {
     const hasPack = () => Object.keys(state.backpack.items).length > 0;
 
     const acts = el('div', 'shp-line shp-acts');
-    const store = btn(t('shop.sell.storeAll'), () => { E.storeAll(state); msg = t('shop.sell.stored'); render(); }, { cls: 'alt', key: 'act:store' });
-    const all = btn('', () => { redrawList(); doSold(E.sellAll(state, 'backpack')); }, { cls: 'primary', key: 'act:all' });   // label/quote refreshed at click time
+    const store = btn(t('shop.sell.storeAll'), () => run(econ.storeAll(), (r) => { if (r && r.ok === false) act(r, '', {}); else { msg = t('shop.sell.stored'); render(); } }), { cls: 'alt', key: 'act:store' });
+    const all = btn('', () => { redrawList(); run(econ.sellAll('backpack'), (r) => doSold(r)); }, { cls: 'primary', key: 'act:all' });   // label/quote refreshed at click time
     all.title = t('shop.sell.packHint');
     acts.append(store, all);
     tools.appendChild(acts);
@@ -170,9 +204,9 @@ export function openShop(root, ctx) {
     if (r.stored > 0) { const sv = el('div', 'sv', '+' + fmt(r.storedValue) + ' $'); sv.title = t('shop.sell.chestLab'); val.appendChild(sv); }
     const ac = el('div', 'acts');
     ac.append(
-      btn(t('shop.sell.rowAll'), () => doSold(E.sell(state, 'backpack', r.matId, Infinity), r.name), { disabled: r.amount <= 0, cls: 'primary', key: 'row:' + r.matId + ':all', aria: t('shop.aria.sellAll', { name: r.name }) }),
-      btn(t('shop.sell.rowStore'), () => { const n = E.storeOne(state, r.matId); msg = n > 0 ? t('shop.sell.storedOne', { n: fmt(n), name: r.name }) : t('shop.sell.nothing'); render(); }, { disabled: r.amount <= 0, cls: 'alt', key: 'row:' + r.matId + ':store', aria: t('shop.aria.store', { name: r.name }) }));
-    if (r.stored > 0) ac.appendChild(btn(t('shop.sell.rowChest'), () => doSold(E.sell(state, 'storage', r.matId, Infinity), r.name), { cls: 'alt', key: 'row:' + r.matId + ':chest', aria: t('shop.aria.sellChest', { name: r.name }) }));
+      btn(t('shop.sell.rowAll'), () => run(econ.sell('backpack', r.matId, Infinity), (res) => doSold(res, r.name)), { disabled: r.amount <= 0, cls: 'primary', key: 'row:' + r.matId + ':all', aria: t('shop.aria.sellAll', { name: r.name }) }),
+      btn(t('shop.sell.rowStore'), () => run(econ.storeOne(r.matId), (res) => { if (res && res.ok === false) { act(res, '', {}); return; } const n = res.moved; msg = n > 0 ? t('shop.sell.storedOne', { n: fmt(n), name: r.name }) : t('shop.sell.nothing'); render(); }), { disabled: r.amount <= 0, cls: 'alt', key: 'row:' + r.matId + ':store', aria: t('shop.aria.store', { name: r.name }) }));
+    if (r.stored > 0) ac.appendChild(btn(t('shop.sell.rowChest'), () => run(econ.sell('storage', r.matId, Infinity), (res) => doSold(res, r.name)), { cls: 'alt', key: 'row:' + r.matId + ':chest', aria: t('shop.aria.sellChest', { name: r.name }) }));
     row.append(nm, pr, ch, tr, hold, val, ac);
     return row;
   }
@@ -300,12 +334,13 @@ export function openShop(root, ctx) {
       const locked = check.reason === 'locked';
       if (cost) {
         const b = btn(locked ? t('shop.up.lockedBtn') : t('shop.up.buy', { n: fmt(cost.money) }), (ev) => {
-          const prefer = choice[line] || [], before = level;
-          const res = ev && ev.shiftKey ? E.buyUpgradesMax(state, line, prefer) : E.buyUpgrade(state, line, plan.picks);
-          const after = state.player.upgrades[line] || 0;
+          const prefer = choice[line] || [], before = level, shift = !!(ev && ev.shiftKey);
+          run(shift ? econ.buyUpgradesMax(line, prefer) : econ.buyUpgrade(line, plan.picks), (res) => {
+          const after = state.player.upgrades[line] || 0;   // a guest's copy: the host sends the new slice before its answer
           if (res.ok && PERKS[line] && perkTier(line, after) > perkTier(line, before)) announcePerks(state, (key, vars) => bus.emit('toast', { key, vars }));   // once per tier, remembered in uiMemory (perkToast.js)
-          if (res.ok && ev && ev.shiftKey) { bus.emit('sfx', { id: 'upgrade' }); msg = t('shop.up.boughtN', { n: res.bought }) + stopWhy(res) + '.'; render(); }
+          if (res.ok && shift) { bus.emit('sfx', { id: 'upgrade' }); msg = t('shop.up.boughtN', { n: res.bought }) + stopWhy(res) + '.'; render(); }
           else act(res, 'shop.up.bought', { money: 'shop.up.noMoney', mats: 'shop.up.noMats', locked: 'shop.up.locked', pick: 'shop.up.noMats', notOwned: 'shop.up.notOwned', workshop: 'shop.ws.locked' });
+          });
         }, { disabled: !check.ok, key: 'up:' + line });
         b.title = t('shop.up.buyHint');
         head.appendChild(b);
@@ -359,32 +394,31 @@ export function openShop(root, ctx) {
     const have = (k) => E.haveItem(state, k);
     const rows = [
       { shelf: 'build', name: t('shop.goods.wood'), desc: t('shop.goods.woodDesc'), price: E.WOOD_PRICE, amount: have('wood'),
-        label: t('shop.goods.buy', { n: '×5', p: 5 * E.WOOD_PRICE }), disabled: state.money < 5 * E.WOOD_PRICE, onClick: () => act(E.buyWood(state, 5), 'shop.goods.bought', fail) },
+        label: t('shop.goods.buy', { n: '×5', p: 5 * E.WOOD_PRICE }), disabled: state.money < 5 * E.WOOD_PRICE, onClick: () => run(econ.buyWood(5), (r) => act(r, 'shop.goods.bought', fail)) },
       { shelf: 'build', name: t('shop.goods.rope'), desc: t('shop.goods.ropeDesc'), price: E.ROPE_PRICE, amount: have('rope'),
-        label: t('shop.goods.buy', { n: '×1', p: E.ROPE_PRICE }), disabled: state.money < E.ROPE_PRICE, onClick: () => act(E.buyRope(state, 1), 'shop.goods.bought', fail) },
+        label: t('shop.goods.buy', { n: '×1', p: E.ROPE_PRICE }), disabled: state.money < E.ROPE_PRICE, onClick: () => run(econ.buyRope(1), (r) => act(r, 'shop.goods.bought', fail)) },
       { shelf: 'beacon', name: t('shop.goods.beacon'), desc: t('shop.goods.beaconDesc') + ' ' + t('shop.goods.beaconOwned', { n: owned, max }), price: E.BEACON_PRICE, amount: owned,
-        label: t('shop.up.buy', { n: fmt(E.BEACON_PRICE) }), disabled: owned >= max || state.money < E.BEACON_PRICE, onClick: () => act(E.buyBeacon(state), 'shop.goods.bought', fail) },
+        label: t('shop.up.buy', { n: fmt(E.BEACON_PRICE) }), disabled: owned >= max || state.money < E.BEACON_PRICE, onClick: () => run(econ.buyBeacon(), (r) => act(r, 'shop.goods.bought', fail)) },
       { shelf: 'build', name: t('shop.goods.elevator'), amount: E.ownedElevators(state), price: E.ELEVATOR_PRICE.money,
         desc: t('shop.goods.elevatorDesc', { iron: E.ELEVATOR_PRICE.iron, copper: E.ELEVATOR_PRICE.copper, haveIron: Math.floor(have(MAT_INDEX.iron)), haveCopper: Math.floor(have(MAT_INDEX.copper)) }) + ' ' + t('shop.goods.elevatorOwned', { n: E.ownedElevators(state) }),
         label: t('shop.up.buy', { n: fmt(E.ELEVATOR_PRICE.money) }), disabled: !E.canBuyElevator(state).ok,
-        onClick: () => act(E.buyElevator(state), 'shop.goods.bought', { ...fail, mats: 'shop.goods.noMats' }) },
+        onClick: () => run(econ.buyElevator(), (r) => act(r, 'shop.goods.bought', { ...fail, mats: 'shop.goods.noMats' })) },
       { shelf: 'build', name: t('shop.goods.elevChest'), amount: E.hasElevChest(state) ? 1 : 0, price: E.ELEV_CHEST_PRICE.money,
         desc: t('shop.goods.elevChestDesc', { iron: E.ELEV_CHEST_PRICE.iron, tin: E.ELEV_CHEST_PRICE.tin, silver: E.ELEV_CHEST_PRICE.silver, haveIron: Math.floor(have(MAT_INDEX.iron)), haveTin: Math.floor(have(MAT_INDEX.tin)), haveSilver: Math.floor(have(MAT_INDEX.silver)) }) + ' ' + (E.hasElevChest(state) ? t('shop.goods.elevChestOwned') : E.ownedElevators(state) < 1 ? t('shop.goods.elevChestNeedKit') : ''),
         label: E.hasElevChest(state) ? t('shop.tool.owned') : t('shop.up.buy', { n: fmt(E.ELEV_CHEST_PRICE.money) }), disabled: E.hasElevChest(state) || !E.canBuyElevChest(state).ok,
-        onClick: () => act(E.buyElevChest(state), 'shop.goods.bought', { ...fail, mats: 'shop.goods.noMats', needKit: 'shop.goods.elevChestNeedKit' }) },
+        onClick: () => run(econ.buyElevChest(), (r) => act(r, 'shop.goods.bought', { ...fail, mats: 'shop.goods.noMats', needKit: 'shop.goods.elevChestNeedKit' })) },
       { shelf: 'map', name: t('shop.goods.steps'), desc: t('shop.goods.stepsDesc', { n: state.player.steps }), price: packPrice, amount: state.player.steps,
-        label: t('shop.goods.buySteps', { p: packPrice }), disabled: state.money < packPrice, onClick: () => act(E.buySteps(state, 1), 'shop.goods.bought', fail) },
+        label: econ.can('buySteps') ? t('shop.goods.buySteps', { p: packPrice }) : t('net.hostOnlyBtn'), disabled: !econ.can('buySteps') || state.money < packPrice, onClick: () => run(econ.buySteps(1), (r) => act(r, 'shop.goods.bought', fail)) },
     ];
     // Työkalut shelf: bought once; the tool goes to the first free hotbar slot (else it waits in the inventory's tool list)
     for (const id of ['drill', 'jackhammer', 'dynamite', 'hook', 'wedge']) {
       const owned = E.ownsTool(state, id), gate = E.toolGateOpen(state, id), price = E.TOOL_PRICES[id];
       rows.push({ shelf: 'tools', name: t('tool.' + id), desc: t('shop.tool.' + id + 'Desc', { n: TOOLS.dynamite.blast.maxLive, ...keyVars() }) + (!gate ? ' ' + t('shop.tool.locked') : ''), price, amount: owned ? 1 : 0,
         label: owned ? t('shop.tool.owned') : !gate ? t('shop.tool.lockedBtn') : t('shop.up.buy', { n: fmt(price) }), disabled: owned || !gate || state.money < price,
-        onClick: () => {
-          const r = E.buyTool(state, id);
+        onClick: () => run(econ.buyTool(id), (r) => {
           if (r.ok) { bus.emit('sfx', { id: 'buy' }); msg = t('shop.tool.bought') + ' ' + (r.slot >= 0 ? t('shop.tool.inBar', { n: (r.slot + 1) % 10 }) : t('shop.tool.inInv')); render(); }
           else act(r, '', { money: 'shop.goods.noMoney', locked: 'shop.tool.locked' });
-        } });
+        }) });
     }
     // gadgets: no hotbar slot
     for (const id of ['scanner', 'depthGauge', 'thermometer']) {
@@ -392,7 +426,7 @@ export function openShop(root, ctx) {
       const lacks = !owned && !E.canBuyGadget(state, id).ok && state.money >= price;
       rows.push({ shelf: 'tools', name: t('shop.gadget.' + id + 'Name'), desc: t('shop.gadget.' + id + 'Desc', { ...keyVars(), lead }) + (lacks && lead ? ' ' + t('shop.gadget.needMats', { n: lead }) : ''), price, amount: owned ? 1 : 0,
         label: owned ? t('shop.tool.owned') : t('shop.up.buy', { n: fmt(price) }), disabled: owned || !E.canBuyGadget(state, id).ok,
-        onClick: () => { const r = E.buyGadget(state, id); if (r.ok) { bus.emit('sfx', { id: 'buy' }); msg = t('shop.tool.bought'); render(); } else act(r, '', { money: 'shop.goods.noMoney', mats: 'shop.goods.noMats' }); } });
+        onClick: () => run(econ.buyGadget(id), (r) => { if (r.ok) { bus.emit('sfx', { id: 'buy' }); msg = t('shop.tool.bought'); render(); } else act(r, '', { money: 'shop.goods.noMoney', mats: 'shop.goods.noMats' }); }) });
     }
     // owned gear (from the map): listed without a price, nothing to buy here
     for (const kind of ['heat', 'cold']) for (const [i, key] of gearKeys(kind, (state.player.gear || {})[kind]).entries()) {
@@ -404,7 +438,7 @@ export function openShop(root, ctx) {
       const price = E.STICK_PRICE * n;
       rows.push({ shelf: 'tools', name: t('shop.stick.name') + (n > 1 ? ' ×' + n : ''), desc: t('shop.stick.desc') + ' ' + t('shop.stick.owned', { n: sticks }), price, amount: sticks,
         label: !kit ? t('shop.stick.need') : t('shop.goods.buy', { n: '×' + n, p: price }), disabled: !kit || state.money < price,
-        onClick: () => act(E.buySticks(state, n), 'shop.goods.bought', { money: 'shop.goods.noMoney', noKit: 'shop.stick.noKit' }) });
+        onClick: () => run(econ.buySticks(n), (r) => act(r, 'shop.goods.bought', { money: 'shop.goods.noMoney', noKit: 'shop.stick.noKit' })) });
     }
     const P = 'shop.goods';
     const shelves = [...new Set(rows.map((r) => r.shelf))].map((id) => ({ id, label: t('shop.shelf.' + id) }));
@@ -420,15 +454,18 @@ export function openShop(root, ctx) {
   }
 
   function renderTravel(body) {
-    body.appendChild(btn(t('shop.travel.map'), () => ctx.actions.toMap(), { cls: 'wide' }));
-    body.appendChild(el('p', 'shp-p shp-sub', t('shop.travel.mapDesc')));
+    if (ctx.actions.toMap) {
+      body.appendChild(btn(t('shop.travel.map'), () => ctx.actions.toMap(), { cls: 'wide' }));
+      body.appendChild(el('p', 'shp-p shp-sub', t('shop.travel.mapDesc')));
+    } else body.appendChild(el('p', 'shp-p shp-sub', t('net.hostOnlyMap')));   // a guest: the map is the host's
     const placed = state.player.beacons.placed;
     if (!placed.length) body.appendChild(el('p', 'shp-p', t('shop.travel.noBeacon')));
     placed.forEach((_, i) => body.appendChild(btn(t('shop.travel.beacon', { n: i + 1 }), () => ctx.actions.teleportToBeacon(i), { cls: 'wide alt' })));
   }
 
-  const nextMinePanel = createNextMine(state, { onChange: () => { if (ctx.actions.save) ctx.actions.save(); } });
+  const nextMinePanel = ctx.actions.newMine ? createNextMine(state, { onChange: () => { if (ctx.actions.save) ctx.actions.save(); } }) : null;
   function renderNewMine(body) {
+    if (!ctx.actions.newMine) { body.appendChild(el('h3', '', t('shop.new.title'))); body.appendChild(el('p', 'shp-p', t('net.hostOnlyNewMine'))); return; }   // a guest: Uusi kaivos is the host's
     const b = E.refundMoney(state);
     const w = Math.floor((state.mine.built || 0) / 2);
     body.appendChild(el('h3', '', t('shop.new.title')));
@@ -459,7 +496,7 @@ export function openShop(root, ctx) {
   const ordSig = () => state.orders.list.map((o) => o.id + ':' + o.delivered + ':' + O.haveMat(state, o.mat)).join('|') + '#' + state.orders.wait.length;
   const readyCount = () => state.orders.list.filter((o) => O.haveMat(state, o.mat) + 1e-6 >= O.remaining(o)).length;
   function renderOrders(body) {
-    O.tickOrders(state, 0);   // a never-filled board is filled before it is shown (time itself only advances in main.js)
+    if (!remote) O.tickOrders(state, 0);   // a never-filled board is filled before it is shown (time itself only advances in main.js)
     body.appendChild(el('p', 'shp-p shp-sub', t('shop.orders.note') + ' ' + t('shop.orders.warn')));
     for (const o of state.orders.list) {
       const name = matName(o.mat), have = O.haveMat(state, o.mat);
@@ -477,10 +514,12 @@ export function openShop(root, ctx) {
       meta.append(tm, el('span', 'ord-have', t('shop.orders.have', { n: fmt(have) })));
       const go = btn(t('shop.orders.give'), () => {
         const idx = state.orders.list.findIndex((x) => x.id === o.id);
-        const r = O.deliver(state, o.id);
+        run(econ.deliver(o.id), (r) => {
+        if (r.ok === false && !(r.given > 0) && REMOTE_FAIL[r.reason]) { act(r, '', {}); return; }
         if (r.done) { msg = t('shop.orders.done', { r: fmt(r.reward) }); bus.emit('toast', { key: 'shop.orders.done', vars: { r: fmt(r.reward) } }); focusAfter = idx; }
         else msg = r.given > 0 ? t('shop.orders.given', { n: fmt(r.given), name }) : t('shop.orders.none');
         render();
+        });
       }, { cls: 'primary ord-go', disabled: have <= 0, key: 'order:' + o.id + ':give', aria: t('shop.orders.aria', { name }) });
       card.append(h, pr, meta, go);
       body.appendChild(card);
@@ -561,6 +600,10 @@ export function openShop(root, ctx) {
   box.addEventListener('pointerdown', pd); document.addEventListener('pointerup', pu); document.addEventListener('pointercancel', pu);
   // ... and only on the market tab, and only when the market has ticked since the list was built
   const live = setInterval(() => { updateTabLabel(); if (tab === 'sell' && !pointerDown && state.market && state.market.tick !== renderedTick) redrawList(); }, 4000);
+  // a guest's copy of the state changes when the host's messages arrive (an answer, a teammate's purchase): redraw when what the shop shows changed
+  const sigOf = () => JSON.stringify([state.money, state.backpack, state.storage && state.storage.items, state.player.upgrades, state.player.owned, state.player.gadgets, state.player.beacons, state.player.elevator, state.orders && state.orders.list, state.museum]);
+  let lastSig = remote ? sigOf() : '';
+  const follow = remote ? setInterval(() => { if (busy || pointerDown || closed) return; const s2 = sigOf(); if (s2 !== lastSig) { lastSig = s2; if (tab === 'sell') redrawList(); else if (!box.querySelector('input:focus, select:focus')) render(); } }, 250) : 0;
 
   const closeKeys = resolveBindings(ctx.state && ctx.state.settings && ctx.state.settings.bindings).interact;   // E (interact) toggles the shop shut
   const onKey = (e) => {
@@ -574,9 +617,10 @@ export function openShop(root, ctx) {
     refresh: render,
     close() {
       const o = box.querySelector('.shp-body'); if (o) uiSet(scrollKey(), o.scrollTop);
-      clearInterval(live); clearInterval(ordersTimer); document.removeEventListener('pointerup', pu); document.removeEventListener('pointercancel', pu);
+      closed = true;
+      clearInterval(live); clearInterval(follow); clearInterval(ordersTimer); document.removeEventListener('pointerup', pu); document.removeEventListener('pointercancel', pu);
       document.removeEventListener('keydown', onKey); wrap.remove();
-      markSeen(state);                      // "Muutos" compares with the prices of this visit next time
+      if (!remote) markSeen(state);         // "Muutos" compares with the prices of this visit next time (a guest's market is the host's copy)
     },
   };
 }

@@ -24,7 +24,7 @@ const rows = (f, n) => [f.mat.subarray(0, n * f.w), f.den.subarray(0, n * f.w)];
 const sameRows = (a, b, n) => { const [am, ad] = rows(a, n), [bm, bd] = rows(b, n); return checksum(am) === checksum(bm) && checksum(ad) === checksum(bd) && Buffer.compare(Buffer.from(am), Buffer.from(bm)) === 0 && Buffer.compare(Buffer.from(ad), Buffer.from(bd)) === 0; };
 
 test('save version and generator version are untouched', () => {
-  assert.equal(SAVE_VERSION, 25); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 26); assert.equal(GEN_VERSION, 7);
 });
 
 test('depthFor: uncapped for v6, capped at 150 m for older mines', () => {

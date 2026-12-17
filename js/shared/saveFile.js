@@ -54,7 +54,7 @@ export function parseImport(text) {
   let j; try { j = JSON.parse(text); } catch (e) { return { ok: false, reason: 'json' }; }
   if (!isObj(j)) return { ok: false, reason: 'kind' };
   let blob = j, name = '';
-  if (j.kind !== undefined || j.save !== undefined) {               // our export file
+  if (j.save !== undefined || (j.kind !== undefined && j.kind !== 'mp')) {   // our export file (a bare blob may say kind 'mp': a multiplayer world)
     if (j.kind !== EXPORT_KIND || !isObj(j.save)) return { ok: false, reason: 'kind' };
     if (Number.isFinite(j.format) && j.format > EXPORT_FORMAT) return { ok: false, reason: 'newer' };
     blob = j.save; name = sanitizeName(j.name);
@@ -68,5 +68,5 @@ export function parseImport(text) {
   let state;
   try { state = migrate(JSON.parse(raw)); } catch (e) { return { ok: false, reason: 'broken' }; }   // on a copy: the stored blob stays exactly as it came
   if (!isObj(state) || !Number.isFinite(state.seed)) return { ok: false, reason: 'broken' };
-  return { ok: true, raw, name: name || sanitizeName(st.name) || '', state };
+  return { ok: true, raw, name: name || sanitizeName(st.name) || '', state, kind: blob.kind === 'mp' ? 'mp' : null };   // a multiplayer world comes back as one (party and cash log ride in the blob)
 }

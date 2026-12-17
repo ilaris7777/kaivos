@@ -59,8 +59,12 @@ import { createGuest } from './net/guest.js';
 import { createBroadcastTransport } from './net/transport.js';
 import { createNetPanel } from './net/ui/netPanel.js';
 import { HOST_ID } from './shared/party.js';
+import { enableCashLog, cashLog } from './shared/cashLog.js';
+import { MP_KIND, guestKeyFrom } from './shared/mpWorld.js';
+import { remoteEconomy } from './net/econPort.js';
 
-const STEP = 1 / 60, MAX_FRAME = 0.1, AUTOSAVE_MS = 60000;
+const STEP = 1 / 60, MAX_FRAME = 0.1, AUTOSAVE_MS = 60000, MP_AUTOSAVE_MS = 30000;   // a multiplayer world saves every 30 s (and when the host leaves)
+const COUNTDOWN_S = 10;      // host-only flows (Uusi kaivos, a level, a deeper mine) wait this long while guests are in, so everyone sees it coming
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), hudRoot = $('hud'), overlayRoot = $('overlay-root'), shopRoot = $('shop-root'), mapRoot = $('map-root'), devRoot = $('dev-root');
 const loading = $('loading');
@@ -71,6 +75,8 @@ let mapHandle = null;
 let homeMine = null;        // the home mine while the player is in a level scene (abandoned mine, event level): it stays in memory untouched; `mine` is then the level. The one rule: saving always writes the HOME mine (saveTarget).
 const inLevel = () => !!homeMine;
 let net = null;              // multiplayer dev session over BroadcastChannel (js/net): { role: 'host', host, panel } | { role: 'guest', client, panel }. null = single player
+let world = { kind: 'sp', party: null };   // the open slot: a single-player game, or a multiplayer world (kind 'mp': party = Map(guestKey -> slice), saved with the cash log)
+const isMpWorld = () => world.kind === MP_KIND;
 const isGuest = () => !!net && net.role === 'guest';
 let leaving = false, deviceJson = '';   // leaving: the page is being reloaded to the start menu (Päävalikko)
 let speed = 1, acc = 0, lastT = 0, lastDraw = 0, sinceSave = 0, regenerating = false, saving = false, savePending = false, saveFailToasted = false;
@@ -84,13 +90,21 @@ async function save() {
   if (saving) { savePending = true; return false; }
   saving = true;
   sinceSave = 0;                       // set before awaiting so the autosave check does not refire
-  try { await saveGame(saveView(state), saveTarget(mine, homeMine)); saveFailToasted = false; syncDevice(); return true; }   // in a level: "on the map at that hex" + the home mine's delta, never the level's terrain
+  try { await saveGame(saveView(state), saveTarget(mine, homeMine), mpExtras()); saveFailToasted = false; syncDevice(); return true; }   // in a level: "on the map at that hex" + the home mine's delta, never the level's terrain
   catch (e) {
     console.error(e);
     if (!saveFailToasted) { saveFailToasted = true; toast('ui.toast.saveFail'); }
     sinceSave = 0;                     // retry after another AUTOSAVE_MS (60 s)
     return false;
   } finally { saving = false; if (savePending) { savePending = false; save(); } }
+}
+
+/** A multiplayer world's save extras: every guest's slice (the live ones refreshed by the host) and the team cash log. Single player: none. */
+function mpExtras() {
+  if (!isMpWorld()) return null;
+  const party = net && net.role === 'host' ? net.host.party() : world.party, cash = cashLog(state) || [];
+  for (const e of cash) if (e.n === undefined && e.by === HOST_ID) e.n = 'Isäntä';   // bought while not hosting: the host's own name (a live host names every entry itself)
+  return { mp: { party, cash } };
 }
 
 // The device settings live in one global key shared by all slots (written when they changed). The slot's own copy of state.settings stays in the save too (rollback-friendly).
@@ -177,21 +191,37 @@ function syncMode() {
   input.setMode(ui ? 'ui' : 'play');
 }
 
+// ---------- host-only flows (multiplayer decision 5): with guests in, a 10 s countdown everyone sees, then the flow runs ----------
+let flowWait = null;         // the resolver of the flow waiting for its countdown (a newer flow replaces it: the old one answers false)
+const hostWithGuests = () => !!net && net.role === 'host' && net.host.guests.length > 0;
+/** Run fn now (single player, a host alone) or after the guests' countdown. Resolves with fn's result (false when replaced by another flow). */
+function hostFlow(kind, fn) {
+  if (!hostWithGuests()) return Promise.resolve().then(fn);
+  if (flowWait) { const w = flowWait; flowWait = null; w(false); }
+  return new Promise((res) => {
+    flowWait = res;
+    net.host.countdown(kind, COUNTDOWN_S, () => { if (flowWait !== res) return; flowWait = null; Promise.resolve().then(fn).then(res, (e) => { console.error(e); res(false); }); });
+  });
+}
+let noticeEl = null, noticeT = 0;
+/** The countdown banner (the host's own and the guests'): "Isäntä tekee uuden kaivoksen 0:07". left -1 hides it. Plain text only. */
+function showNotice(kind, left, asHost) {
+  if (!noticeEl) { noticeEl = document.createElement('div'); noticeEl.className = 'net-notice'; noticeEl.setAttribute('role', 'status'); noticeEl.setAttribute('aria-live', 'polite'); document.body.append(noticeEl); }
+  clearTimeout(noticeT);
+  if (!(left >= 0)) { noticeEl.hidden = true; return; }
+  const k = ['newMine', 'level', 'deepen'].includes(kind) ? kind : 'other';
+  noticeEl.textContent = t((asHost ? 'net.cdHost.' : 'net.cd.') + k, { t: '0:' + String(left).padStart(2, '0') });
+  noticeEl.hidden = false;
+  if (left === 0) noticeT = setTimeout(() => { noticeEl.hidden = true; }, 3000);
+}
+
 function shopActions() {
   const closeShop = () => { if (overlay && overlay.kind === 'shop') { closeOverlay(); save(); } };
   return {
     async newMine() {
-      // the refund (newMineRefund) is applied here, after the snapshot, so a failure can undo it
-      const wasOld = (state.mine.genVersion | 0) < 6;   // the what's-new card is for players coming from an old (pre-v6) mine
-      const snap = snapshotNewMine(state, mine);        // before the refund and the pin: a failed build puts everything back
-      const r = newMineRefund(state) || { money: 0, wood: 0 };
+      if (!hostWithGuests()) return newMineNow();
       closeOverlay();
-      const seed = (Math.random() * 2 ** 32) >>> 0;
-      try { await regenerate(seed); }
-      catch (e) { console.error(e); restoreNewMine(state, snap, mine); toast('ui.toast.newMineFail'); save(); return; }
-      toast('ui.toast.newMine', { money: Math.round(r.money || 0), wood: Math.round(r.wood || 0) });
-      save();
-      if (wasOld && state.mine.genVersion >= 6 && !uiGet('seen.whatsNewV6', false)) { uiSet('seen.whatsNewV6', true); openOverlay('whatsnew', (done) => openWhatsNew(overlayRoot, { onClose: done })); }   // the first new mine in generator v6 explains what changed
+      return hostFlow('newMine', newMineNow);
     },
     save() { save(); },
     toMap() { closeOverlay(); showMap(); },
@@ -199,23 +229,46 @@ function shopActions() {
     close: closeShop,
   };
 }
+async function newMineNow() {
+  if (regenerating || inLevel()) return;              // (a level entered during the guests' countdown: the new mine waits for another try)
+  // the refund (newMineRefund) is applied here, after the snapshot, so a failure can undo it
+  const wasOld = (state.mine.genVersion | 0) < 6;   // the what's-new card is for players coming from an old (pre-v6) mine
+  const snap = snapshotNewMine(state, mine);        // before the refund and the pin: a failed build puts everything back
+  const r = newMineRefund(state) || { money: 0, wood: 0 };
+  closeOverlay();
+  const seed = (Math.random() * 2 ** 32) >>> 0;
+  try { await regenerate(seed); }
+  catch (e) { console.error(e); restoreNewMine(state, snap, mine); toast('ui.toast.newMineFail'); save(); return; }
+  toast('ui.toast.newMine', { money: Math.round(r.money || 0), wood: Math.round(r.wood || 0) });
+  save();
+  if (wasOld && state.mine.genVersion >= 6 && !uiGet('seen.whatsNewV6', false)) { uiSet('seen.whatsNewV6', true); openOverlay('whatsnew', (done) => openWhatsNew(overlayRoot, { onClose: done })); }   // the first new mine in generator v6 explains what changed
+}
+/** A guest's shop: the same screen over the guest's copy of the state; every button asks the host (econ port). The map and Uusi kaivos are the host's. */
+function guestShopActions() {
+  return {
+    newMine: null, toMap: null, save() {},
+    teleportToBeacon(i) { closeOverlay(); guestEcon().beaconGo(i).then((r) => toast(r.ok ? 'ui.toast.beaconGo' : (REASON_KEY[r.reason] || 'net.actFail'))); },
+    close() { if (overlay && overlay.kind === 'shop') closeOverlay(); },
+  };
+}
+const guestEcon = () => (isGuest() ? (net.econ || (net.econ = remoteEconomy(net.client))) : null);
 function openShopOverlay() {
   openOverlay('shop', (done) => {
-    const actions = shopActions();
+    const actions = isGuest() ? guestShopActions() : shopActions();
     const inner = actions.close;
     actions.close = () => { inner(); done(); };
-    const ctx = { state, mine, root: shopRoot, actions };
+    const ctx = { state, mine, root: shopRoot, actions, econ: guestEcon() || undefined };
     return openShop.length >= 2 ? openShop(shopRoot, ctx) : openShop(ctx);
   });
 }
 function openMuseumOverlay() {
   openOverlay('museum', (done) => {
     const close = () => { if (overlay && overlay.kind === 'museum') { closeOverlay(); save(); } };
-    return openMuseum(shopRoot, { state, actions: { close: () => { close(); done(); }, save() { save(); } } });
+    return openMuseum(shopRoot, { state, econ: guestEcon() || undefined, actions: { close: () => { close(); done(); }, save() { save(); } } });
   });
 }
-const openInv = () => openOverlay('inventory', (done) => openInventory(overlayRoot, { state, onClose: done }));
-const openCraftMenu = () => openOverlay('craft', (done) => openCraft(overlayRoot, { state, onClose: done, level: inLevel() }));
+const openInv = () => openOverlay('inventory', (done) => openInventory(overlayRoot, { state, onClose: done, econ: guestEcon() || undefined }));
+const openCraftMenu = () => openOverlay('craft', (done) => openCraft(overlayRoot, { state, onClose: done, level: inLevel() || (isGuest() && isLevelMine(mine)), econ: guestEcon() || undefined }));
 function openPause() {
   openOverlay('pause', (done) => openSettings(overlayRoot, {
     state, input,
@@ -242,7 +295,7 @@ function showMap() {
     state,
     actions: {
       goHomeMine: hideMap,
-      enterLevel(q, r, kind = 'abandoned', opts) { return enterLevel(kind, q, r, opts); },   // kind: 'abandoned' (Hylätty kaivos) | 'event' (a map event) | 'hoard' (opts.alloc: the cache's loadout)
+      enterLevel(q, r, kind = 'abandoned', opts) { return hostFlow('level', () => enterLevel(kind, q, r, opts)); },   // kind: 'abandoned' (Hylätty kaivos) | 'event' (a map event) | 'hoard' (opts.alloc: the cache's loadout); guests get the countdown first
       openHoard(q, r) { return openHoardUi(q, r); },     // Mineraalikätkö: "Täytä kätkö" over the map (Aloita builds the level)
       close: hideMap,
       buySteps() { return buySteps(state, 1); },
@@ -262,6 +315,12 @@ function closeMapUi() {
 function hideMap() {
   if (!mapHandle) return;
   closeMapUi();
+  const hm = homeMine || mine;
+  if (hostWithGuests() && hm && !regenerating && hm.h !== heightFor(mineDepth(state))) { save(); hostFlow('deepen', deepenHome); return; }   // the guests' mine grows too: a countdown first
+  deepenHome();
+}
+/** A drill site claimed on the map: the home mine grows to the new depth (in place for a v6 mine, else rebuilt with its delta). */
+function deepenHome() {
   const hm = homeMine || mine;                    // a drill site claimed on the map deepens the HOME mine (also if a level were open)
   if (hm && !regenerating && hm.h !== heightFor(mineDepth(state)) && canDeepen(hm)) {   // v6 mine: grow the arrays in place, generate only the new rows
     deepen(hm, heightFor(mineDepth(state)));
@@ -376,6 +435,7 @@ function exitLevel(opts = {}) {
   else if (opts.reason === 'empty') bus.emit('sfx', { id: 'fanfare' });                         // every seeded cell of the cache dug
   showMap();                                   // the same hex; Kotikaivos returns to the home mine where it was left
   if (hk) { save(); showHoardResult(hk); }     // "Kätkön saalis" over the map
+  if (isMpWorld() && !net) startHost();        // a multiplayer world opened inside a level starts hosting once back home
   return true;
 }
 // ---------- the mineral cache (chunk 11b): the loadout over the map, the end screen ----------
@@ -543,7 +603,7 @@ function frame(now) {
   while (acc >= STEP && n < 12) { snapPrev(); simStep(); acc -= STEP; n++; }
   if (n === 12) acc = 0;
   sinceSave += dtMs;
-  if (sinceSave >= AUTOSAVE_MS) save();
+  if (sinceSave >= (isMpWorld() ? MP_AUTOSAVE_MS : AUTOSAVE_MS)) save();
   if (mine && renderer && !regenerating) {
     if (state.scene === 'mine') {
       drawSmooth(Math.min(1, acc / STEP));
@@ -562,17 +622,19 @@ function frame(now) {
 // ---------- multiplayer (dev): host in this tab, guests in other tabs of the same browser (?mp=join), over BroadcastChannel ----------
 // The protocol and the sync are transport-independent (js/net); the real network carrier replaces createBroadcastTransport later.
 const MP_CHANNEL = 'kaivos-mp';
-const mpMoney = (n) => Math.round(n || 0).toLocaleString('fi-FI');
 function startHost() {
   if (net) return net.role === 'host';
   if (!state || !mine || isLevelMine(mine)) return false;
+  if (!isMpWorld()) { hostFromCopy().catch((e) => console.error(e)); return true; }   // a single-player game never turns into a multiplayer world: the world is a copy of it
   const tr = createBroadcastTransport(MP_CHANNEL);
   if (!tr) { toast('net.startFail'); return false; }
-  const host = createHost({ transport: tr, getState: () => state, getMine: () => mine, name: 'Isäntä',
+  enableCashLog(state);
+  const host = createHost({ transport: tr, getState: () => state, getMine: () => mine, name: 'Isäntä', party: world.party,
     onEvent: (type, d) => {
-      if (type === 'join') toast('net.joined', { name: d.name });
-      else if (type === 'leave') toast('net.left', { name: d.name });
+      if (type === 'join') toast(d.back ? 'net.rejoined' : 'net.joined', { name: d.name });
+      else if (type === 'leave') { toast('net.left', { name: d.name }); save(); }   // the guest's slice is in the world: saved now
       else if (type === 'ping') toast('net.ping', { name: d.name, q: d.q, r: d.r });
+      else if (type === 'countdown') showNotice(d.kind, d.left, true);
     } });
   net = { role: 'host', host, panel: null };
   net.panel = createNetPanel(hudRoot, { role: 'host', getState: () => state, roster: () => host.roster(), localId: () => HOST_ID, hint: location.pathname + '?mp=join', onStop: stopHost });
@@ -581,15 +643,35 @@ function startHost() {
 }
 function stopHost() {
   if (!net || net.role !== 'host') return;
+  if (flowWait) { const w = flowWait; flowWait = null; net.host.cancelCountdown(); w(false); }
   net.host.close(); net.panel.destroy(); net = null;
   toast('net.stopped'); save();
+}
+/**
+ * F3 "Isännöi" in a single-player game: the game is saved, copied into a NEW multiplayer world slot ("Pohjaksi yksinpelin tallennus"), and this tab goes on in
+ * the copy as its host. The single-player slot is not touched again (the two never mix).
+ */
+async function hostFromCopy() {
+  if (isMpWorld() || isGuest()) return;
+  const sv = await preloadSaver();
+  for (let i = 0; i < 100 && saving; i++) await new Promise((r) => setTimeout(r, 50));
+  if (!sv.slot || !(await save())) { toast('net.copyFail'); return; }
+  let meta;
+  try { meta = await sv.slots.copyToMp(sv.slot); }
+  catch (e) { console.error(e); toast(e && e.message === 'full' ? 'net.copyFull' : 'net.copyFail'); return; }
+  sv.setSlot(meta.id);
+  world = { kind: MP_KIND, party: new Map() };
+  toast('net.copied', { name: meta.name });
+  startHost();
+  save();
 }
 const REASON_KEY = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', money: 'shop.goods.noMoney' };
 /** A guest's E: the shop sells the backpack's minerals, the chest stores, a beacon takes home, the elevator is called; levels and the map are the host's. */
 async function guestInteract() {
   const c = net.client, n = nearWhat();
   const say = (r) => { if (r && !r.ok && REASON_KEY[r.reason]) toast(REASON_KEY[r.reason]); };
-  if (n === 'shop') { const r = await c.act('sellAll', {}); if (r.ok && r.sold > 0) { toast('net.guestShop', { n: Math.round(r.sold), money: mpMoney(r.gained) }); bus.emit('sfx', { id: 'sell' }); } else if (r.ok) toast('net.guestShopEmpty'); else say(r); }
+  if (n === 'shop') openShopOverlay();
+  else if (n === 'museum') openMuseumOverlay();
   else if (n === 'chest') { const r = await c.act('storeAll', {}); if (r.ok) toast('ui.toast.stored'); else say(r); }
   else if (n === 'beacon') { const r = await c.act('beaconHome', {}); if (r.ok) toast('ui.toast.beaconHome'); else say(r); }
   else if (n === 'elevator') say(await c.act('callElevator', {}));
@@ -601,10 +683,19 @@ function guestStep() {
   if (inp.pause && performance.now() - closedAt < 200) inp.pause = false;
   if (inp.pause) { if (overlay) closeOverlay(); else openPause(); }
   else if (inp.inventory) { if (overlay && overlay.kind === 'inventory') closeOverlay(); else openInv(); }
+  else if (inp.craft) { if (overlay && overlay.kind === 'craft') closeOverlay(); else openCraftMenu(); }
   if (overlay) { c.step(null, STEP); return; }                 // behind a menu the body idles (the world goes on at the host)
   if (inp.wheel) for (let k = Math.abs(inp.wheel); k > 0; k--) state.player.sel = nextSlot(state.player.hotbar, state.player.sel, inp.wheel);
   if (inp.interact) guestInteract().catch((e) => console.error(e));
   c.step(worldInput(inp), STEP);
+}
+/** Where the host is, for the guest's panel (the guests have no map of their own: the host's hex is shown read-only). */
+function hostWhere() {
+  const w = state && state.where;
+  if (!w) return '';
+  if (w.level) return t('net.where.level');
+  if (w.scene === 'map') { const p = (state.map && state.map.pos) || { q: 0, r: 0 }; return t('net.where.map', { q: p.q, r: p.r }); }
+  return t('net.where.mine');
 }
 function guestGone(reason) {
   if (leaving) return;
@@ -626,15 +717,18 @@ async function bootGuest() {
   const tr = createBroadcastTransport(MP_CHANNEL);
   if (!tr) throw new Error(t('net.startFail'));
   const q = new URLSearchParams(location.search), name = (q.get('name') || 'Vieras ' + (1 + Math.floor(Math.random() * 99))).slice(0, 16);
+  let ls = null; try { ls = window.localStorage; } catch (e) { ls = null; }
+  const key = guestKeyFrom(ls, q.get('as') || '');      // this browser's stable guest key: the host gives a returning key its backpack and tools back (?as=2: a second dev guest tab)
   let ok, bad;
   const ready = new Promise((res, rej) => { ok = res; bad = rej; });
-  const client = createGuest({ transport: tr, name, settings, onEvent: (type, d) => {
+  const client = createGuest({ transport: tr, name, key, settings, onEvent: (type, d) => {
     if (type === 'ready') ok();
     else if (type === 'refused') bad(new Error(t('net.refuse.' + d.reason)));
     else if (type === 'reset') { state = client.state; mine = client.mine; if (overlay) closeOverlay(); makeRenderer(); mine.cam.snap = true; }
     else if (type === 'left') guestGone(d.reason);
     else if (type === 'toast') bus.emit('toast', d);
     else if (type === 'ping') toast('net.ping', { name: d.by, q: d.q, r: d.r });
+    else if (type === 'notice') showNotice(d.kind, d.left, false);
   } });
   const poll = setInterval(() => { client.step(null, STEP); if (client.status === 'joining') $('loading-text').textContent = t('net.joining'); }, 100);
   try { await ready; }
@@ -651,7 +745,7 @@ async function bootGuest() {
   tuning.cellPx = state.settings.cellPx || tuning.cellPx;
   setupUi();
   makeRenderer(); mine.cam.snap = true;
-  net.panel = createNetPanel(hudRoot, { role: 'guest', getState: () => state, roster: () => state.roster || [], localId: () => client.pid, onStop: leaveGuest });
+  net.panel = createNetPanel(hudRoot, { role: 'guest', getState: () => state, roster: () => state.roster || [], localId: () => client.pid, onStop: leaveGuest, where: hostWhere });
   window.addEventListener('resize', () => renderer && renderer.resize());
   window.addEventListener('pagehide', () => { if (isGuest()) net.client.leave(); });
   loading.hidden = true;
@@ -704,12 +798,17 @@ function menuSettingsPanel(storage, getDevice, setDevice) {
 }
 async function startChoice(choice, saver) {
   const { slots } = saver;
+  if (choice.kind === 'copyMp') {                        // "Pohjaksi yksinpelin tallennus": a new multiplayer world from a copy of a single-player slot (the slot is only read)
+    const meta = await slots.copyToMp(choice.from);
+    choice = { kind: 'play', id: meta.id };
+  }
   if (choice.kind === 'play') {
     saver.setSlot(choice.id);
     let saved = null;
     try { saved = await saver.load(); } catch (e) { console.error(e); }
     if (!saved) { saver.setSlot(null); throw new Error(t('menu.err.load')); }
     state = saved.state;
+    if (saved.kind === MP_KIND) { world = { kind: MP_KIND, party: saved.party || new Map() }; enableCashLog(state, saved.cash || []); }   // a multiplayer world: this tab hosts it
     slots.setLast(choice.id).catch((e) => console.error(e));
     return saved;
   }
@@ -720,9 +819,10 @@ async function startChoice(choice, saver) {
     state = newGame(choice.seed, { mapVersion: devCode || choice.mapVersion, name: slotName });
     if (!deviceSettings) state.settings.reducedMotion = prefersReducedMotion();
     else Object.assign(state.settings, deviceSettings);
-    await saver.save(state, null, { fresh: true });      // explicit empty delta, no .bak copy; the first blob goes in before the card exists, so a card never lacks its data
-    await slots.createSlot({ id, name: slotName, state });
-  } catch (e) { saver.setSlot(null); state = null; throw e; }
+    if (choice.mp) { world = { kind: MP_KIND, party: new Map() }; enableCashLog(state); }   // "Uusi moninpelimaailma"
+    await saver.save(state, null, { fresh: true, ...(mpExtras() || {}) });      // explicit empty delta, no .bak copy; the first blob goes in before the card exists, so a card never lacks its data
+    await slots.createSlot({ id, name: slotName, state, kind: choice.mp ? MP_KIND : null });
+  } catch (e) { saver.setSlot(null); state = null; world = { kind: 'sp', party: null }; throw e; }
   return null;
 }
 let deviceSettings = null;
@@ -760,6 +860,7 @@ async function boot() {
       usage: async () => ({ localChars: usesLocalStorage() ? localStorageChars(localStorage) : null, legacyChars: await slots.legacyChars() }), desktop: matchMedia('(pointer: fine)').matches, defaultSeed: () => (Math.random() * 2 ** 32) >>> 0,
       openSettings: menuSettingsPanel(storage, () => deviceSettings || {}, (d) => { deviceSettings = d; }) });
     notice = '';
+    if (choice.kind === 'join') { location.href = location.pathname + '?mp=join'; return; }   // Moninpeli -> Liity peliin (dev: a guest tab of this browser)
     $('loading-text').textContent = t('menu.loading'); loading.hidden = false;
     try { saved = await startChoice(choice, saver); break; }
     catch (e) { console.error(e); notice = e && e.message === 'full' ? t('menu.new.full') : /quota/i.test(String(e && (e.name + e.message))) ? t('menu.warn.quotaErr') : (choice.kind === 'play' ? e.message : t('menu.err.create', { msg: e && e.message ? e.message : String(e) })); }
@@ -776,7 +877,10 @@ async function boot() {
   window.addEventListener('resize', () => renderer && renderer.resize());
   window.addEventListener('orientationchange', () => renderer && renderer.resize());
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
-  window.addEventListener('pagehide', () => { save(); if (net && net.role === 'host') net.host.close(); });   // the guests are told the host left (the world is saved here)
+  window.addEventListener('pagehide', () => {   // the host leaves: the world is saved (a save already running gets a second one queued behind it), then the guests are told
+    if (saving && state && !regenerating && !leaving) saveGame(saveView(state), saveTarget(mine, homeMine), mpExtras()).catch(() => {}); else save();
+    if (net && net.role === 'host') net.host.close();
+  });
   if (saved && state.scene === 'map' && await resumeLevel()) save();   // the resume is used up on disk at once
   const crashed = saved ? closeInterruptedHoards(state) : [];       // a cache run cut short by a reload: never resumed; its saved totals get the end screen on the map
   if (crashed.length) save();
@@ -789,6 +893,7 @@ async function boot() {
   let perkN = 0;
   announcePerks(state, (key, vars) => { const k = ++perkN; setTimeout(() => toast(key, vars), 1200 * k); });   // old saves: one toast per perk already reached (level >= 10), one at a time; remembered in uiMemory
   if (state.scene === 'map') showMap(); else syncMode();
+  if (isMpWorld()) startHost();                          // a multiplayer world: this tab is its host (dev transport: BroadcastChannel, guests at ?mp=join)
   if (crashed.length) { if (state.scene !== 'map') showMap(); try { showHoardResult(crashed[0]); } catch (e) { hoardUi = null; console.warn('hoard: end screen failed', e); } }   // a bad record never stops the boot
   requestAnimationFrame(frame);
   window.__game = { slots, saver, get state() { return state; }, get mine() { return mine; }, get homeMine() { return homeMine; }, get renderer() { return renderer; }, save, showMap, enterLevel, exitLevel,
@@ -810,7 +915,7 @@ async function boot() {
     },
     hoardTier(q, r) { return hoardTier(state, q, r); },
     advanceMarket(sec) { for (let left = sec; left > 0; left -= 60) tickMarket(state, Math.min(60, left)); },   // debug / smoke tests
-    get net() { return net; }, mpHost: startHost, mpStop: stopHost };   // multiplayer dev session (BroadcastChannel)
+    get net() { return net; }, get world() { return world; }, mpHost: startHost, mpStop: stopHost };   // multiplayer dev session (BroadcastChannel)
 }
 
 $('loading-text').textContent = t('ui.loading');

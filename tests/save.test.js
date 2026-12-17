@@ -25,7 +25,7 @@ test('newGame has the contract shape', () => {
 
 test('migrate passes v1 through and fills missing keys', () => {
   const s = newGame(5); s.money = 99;
-  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 25);
+  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 26);
   const out = migrate({ v: 1, state: s, mineDelta: null });
   assert.equal(out.money, 99); assert.equal(out.v, SAVE_VERSION);
   const partial = JSON.parse(JSON.stringify(s)); delete partial.stats; delete partial.settings.smartAim;

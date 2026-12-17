@@ -3,6 +3,7 @@
 // The legacy single save ('save', 'save.bak', 'save.v17') is only ever READ here: migrateLegacy copies it to slot s1 and never touches the old keys.
 import { mineDepth } from '../map/model/claims.js';
 import { sanitizeMapCode } from '../map/model/mapApi.js';
+import { MP_KIND, mpBlobFrom } from './mpWorld.js';
 
 export const MAX_SLOTS = 8;
 export const UNDO_MS = 8000;
@@ -50,6 +51,7 @@ function sanitizeMeta(m, now) {
   if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !ID_RE.test(m.id)) return null;
   const name = sanitizeName(m.name) || m.id;
   const out = { id: m.id, name, created: num(m.created, now), seed: num(m.seed), updated: num(m.updated, now), playMs: num(m.playMs), money: num(m.money), depthM: num(m.depthM), mapVersion: sanitizeMapCode(m.mapVersion), bytes: num(m.bytes) };
+  if (m.kind === MP_KIND) out.kind = MP_KIND;     // a multiplayer world (M3): shown with a badge, opened as the host; never a single-player game
   if (m.migratedFrom === 'save') { out.migratedFrom = 'save'; if (typeof m.legacyHash === 'string') out.legacyHash = m.legacyHash.slice(0, 40); out.legacyPlayMs = num(m.legacyPlayMs); }
   return out;
 }
@@ -111,7 +113,7 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
     for (let n = 1; n <= PROBE_MAX; n++) {
       const id = 's' + n, found = await readSave(id), st = found && found.saved.state;
       if (!found) continue;
-      list.push({ id, name: sanitizeName(st && st.name) || 'Peli ' + n, created: now(), updated: now(), bytes: found.raw.length, ...metaFromState(st) });
+      list.push({ id, name: sanitizeName(st && st.name) || 'Peli ' + n, created: now(), updated: now(), bytes: found.raw.length, ...metaFromState(st), ...(found.saved.kind === MP_KIND ? { kind: MP_KIND } : {}) });
     }
     const raw = { list, last: list.length ? list[0].id : null };
     if (list.length) { const lg = await legacyInfo(); if (lg) raw.legacy = { hash: lg.hash, playMs: lg.playMs }; }   // slots existed, so the old key was handled before
@@ -203,12 +205,12 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
       return freeIn(index);
     },
     /** Add a slot to the index. `state` gives the first meta numbers. Returns the meta. */
-    createSlot({ id, name, state, bytes = 0 }) {
+    createSlot({ id, name, state, bytes = 0, kind = null }) {
       return mutate(async (index) => {
         if (visible(index).length >= MAX_SLOTS) throw new Error('full');
         if (typeof id !== 'string' || !ID_RE.test(id) || index.list.some((m) => m.id === id)) throw new Error('bad id');
         const t = now();
-        const meta = sanitizeMeta({ id, name: sanitizeName(name) || defaultName(index.list), created: t, updated: t, bytes, ...metaFromState(state) }, t);
+        const meta = sanitizeMeta({ id, name: sanitizeName(name) || defaultName(index.list), created: t, updated: t, bytes, ...metaFromState(state), kind }, t);
         index.list.push(meta); index.last = id;
         return meta;
       });
@@ -236,7 +238,7 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
      * An imported save (saveFile.parseImport) as a NEW slot: the blob is written first, then the card (a card never lacks its data). A name already in use
      * gets " (2)", " (3)"... Throws 'full' at 8 visible slots. The last played slot stays as it was. Returns the meta.
      */
-    importSlot({ raw, name, state }) {
+    importSlot({ raw, name, state, kind = null }) {
       return queue(async () => {
         const { index } = await loadIndex();
         if (visible(index).length >= MAX_SLOTS) throw new Error('full');
@@ -245,11 +247,36 @@ export function createSlots({ storage, now = Date.now, timers = { set: (f, ms) =
         await storage.set(slotKey(id), raw);
         const base = sanitizeName(name) || defaultName(index.list), head = [...base].slice(0, NAME_MAX - 5).join('');   // code points: an emoji is never cut in half
         let nm = base; for (let n = 2; index.list.some((m) => m.name === nm); n++) nm = sanitizeName(head + ' (' + n + ')');
-        const t = now(), meta = sanitizeMeta({ id, name: nm, created: t, updated: t, bytes: raw.length, ...metaFromState(state) }, t);
+        const t = now(), meta = sanitizeMeta({ id, name: nm, created: t, updated: t, bytes: raw.length, ...metaFromState(state), kind }, t);
         index.list.push(meta);
         if (!index.last) index.last = id;
         try { await writeIndex(index); }
         catch (e) { try { await storage.del(slotKey(id)); } catch (e2) { /* left as an orphan key: freeIn skips it, nothing shows it */ } throw e; }   // no card: take the blob back out too
+        return meta;
+      });
+    },
+    /**
+     * "Pohjaksi yksinpelin tallennus" (M3): a NEW multiplayer world from a copy of a single-player slot. The source slot is only read (its blob, else its .bak);
+     * the copy gets kind 'mp', an empty party and cash log (mpWorld.mpBlobFrom). Throws 'full' at 8 visible slots, 'missing' / 'bad kind' for a source that is
+     * gone or already a multiplayer world. The new slot becomes the last played. Returns the meta.
+     */
+    copyToMp(fromId, name) {
+      return queue(async () => {
+        const { index } = await loadIndex();
+        if (visible(index).length >= MAX_SLOTS) throw new Error('full');
+        const src = index.list.find((m) => m.id === fromId);
+        if (!src || pending.has(fromId)) throw new Error('missing');
+        if (src.kind === MP_KIND) throw new Error('bad kind');
+        const found = await readSave(fromId);
+        if (!found) throw new Error('missing');
+        const raw = mpBlobFrom(found.raw), id = await freeIn(index);
+        await storage.set(slotKey(id), raw);
+        const base = sanitizeName(name) || sanitizeName(src.name + ' (moninpeli)') || defaultName(index.list), head = [...base].slice(0, NAME_MAX - 5).join('');
+        let nm = base; for (let n = 2; index.list.some((m) => m.name === nm); n++) nm = sanitizeName(head + ' (' + n + ')');
+        const t = now(), meta = sanitizeMeta({ id, name: nm, created: t, updated: t, bytes: raw.length, ...metaFromState(found.saved.state), kind: MP_KIND }, t);
+        index.list.push(meta); index.last = id;
+        try { await writeIndex(index); }
+        catch (e) { try { await storage.del(slotKey(id)); } catch (e2) { /* an orphan key: freeIn skips it */ } throw e; }
         return meta;
       });
     },

@@ -11,7 +11,7 @@ import { GEN_VERSION } from '../mine/model/gen.js';
 /** Default zoom: 200 % on desktop (user-tested look), 100 % on touch phones. */
 export const defaultZoom = () => (isTouch() ? 100 : 200);
 
-export const SAVE_VERSION = 25;
+export const SAVE_VERSION = 26;
 
 /** Width in cells of a NEW pre-v6 mine: 320 on desktop, 160 on touch devices (existing mines keep theirs, state.mine.width). */
 export const newMineWidth = () => (isTouch() ? 160 : 320);

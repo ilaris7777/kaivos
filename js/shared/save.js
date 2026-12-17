@@ -3,6 +3,7 @@ import { SAVE_VERSION } from './state.js';
 import { migrate } from './migrate.js';
 import { createDefaultBackend } from './storage.js';
 import { createSlots, slotKey, bakKey, metaFromState } from './slots.js';
+import { MP_KIND, partyToSave, readMpExtras } from './mpWorld.js';
 
 const V17 = 'save.v17';   // V17: one-time copy of the raw pre-v18 save (rollback safety); written only if absent, never deleted by the game (clear() leaves it)
 
@@ -17,11 +18,12 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
     try { const { list } = await slots.listSlots(); const m = list.find((x) => x.id === id); return !!(m && m.migratedFrom === 'save'); } catch (e) { return false; }
   }
   // stateJson and delta are snapshotted synchronously by save(), before any await.
-  async function doSave(id, stateJson, delta, fresh) {
+  // mpJson: the multiplayer world's extras ('"kind":"mp","party":{...},"cash":[...],'), or '' for a single-player slot (the blob shape is then exactly as before).
+  async function doSave(id, stateJson, delta, fresh, mpJson = '') {
     const KEY = slotKey(id), BAK = bakKey(id);
     const prev = fresh ? undefined : await storage.get(KEY);   // fresh (a brand-new slot): nothing to carry over and nothing to rotate into .bak
     if (!delta && prev) { try { delta = JSON.parse(prev).mineDelta; } catch (e) { /* keep empty */ } }
-    const blob = '{"v":' + SAVE_VERSION + ',"state":' + stateJson + ',"mineDelta":' + JSON.stringify(delta || { chunks: {} }) + '}';
+    const blob = '{"v":' + SAVE_VERSION + ',' + mpJson + '"state":' + stateJson + ',"mineDelta":' + JSON.stringify(delta || { chunks: {} }) + '}';
     if (prev) await storage.set(BAK, prev);
     await storage.set(KEY, blob);
     return blob.length;
@@ -30,11 +32,13 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
     storage, slots,
     get slot() { return slot; },
     setSlot(id) { slot = id; },
+    /** opts.fresh: a brand-new slot (empty delta, no .bak). opts.mp = { party: Map(key -> slice), cash: [log] }: the slot is a multiplayer world (mpWorld.js). */
     save(state, mine, opts = null) {
       if (!slot) return Promise.reject(new Error('no active slot'));
-      const id = slot, stateJson = JSON.stringify(state), meta = slots ? metaFromState(state) : null;   // snapshot (state, delta, meta) before any await
+      const id = slot, stateJson = JSON.stringify(state), meta = slots ? metaFromState(state) : null;   // snapshot (state, delta, meta, party) before any await
       const fresh = !!(opts && opts.fresh), delta = mine ? getDelta(mine) : (fresh ? { chunks: {} } : null);   // fresh = explicit empty delta
-      const p = chain.then(() => doSave(id, stateJson, delta, fresh)).then(async (bytes) => {
+      const mp = opts && opts.mp, mpJson = mp ? '"kind":"' + MP_KIND + '","party":' + JSON.stringify(partyToSave(mp.party)) + ',"cash":' + JSON.stringify(Array.isArray(mp.cash) ? mp.cash : []) + ',' : '';
+      const p = chain.then(() => doSave(id, stateJson, delta, fresh, mpJson)).then(async (bytes) => {
         if (slots) { try { await slots.touchMeta(id, null, bytes, meta); } catch (e) { /* the save itself is safe; the card refreshes with the next save */ } }
         return undefined;
       });
@@ -50,7 +54,9 @@ export function createSaver({ storage, getDelta, slot = 's1', slots = null }) {
         try {
           const saved = JSON.parse(raw);
           if ((saved.v | 0) < 18 && await isLegacySlot(slot)) { try { if (!(await storage.get(V17))) await storage.set(V17, raw); } catch (e) { /* the copy is a bonus: loading goes on */ } }   // the v18 save will overwrite 'save' and 'save.bak'
-          return { state: migrate(saved), mineDelta: saved.mineDelta || null };
+          const kind = saved.kind === MP_KIND ? MP_KIND : 'sp', rawState = kind === MP_KIND ? JSON.stringify(saved.state) : null;   // the guest slices are validated against the unmigrated state
+          const state = migrate(saved), extras = kind === MP_KIND ? readMpExtras(saved, rawState) : null;
+          return { state, mineDelta: saved.mineDelta || null, kind, ...(extras ? { party: extras.party, cash: extras.cash } : {}) };
         } catch (e) { /* try backup */ }
       }
       return null;
@@ -71,5 +77,5 @@ export function setSaver(s) { defaultSaver = s; }
  * Save the game. With the saver loaded (preloadSaver) the state and the mine delta are snapshotted SYNCHRONOUSLY in this call, so a caller that goes on to change
  * the state (a new mine: new seed, no delta) cannot get a mixed snapshot into the save. Before that, the first call waits for the saver, then snapshots.
  */
-export function saveGame(state, mine) { return defaultSaver ? defaultSaver.save(state, mine) : preloadSaver().then((sv) => sv.save(state, mine)); }
+export function saveGame(state, mine, opts = null) { return defaultSaver ? defaultSaver.save(state, mine, opts) : preloadSaver().then((sv) => sv.save(state, mine, opts)); }
 export async function loadGame() { return (await preloadSaver()).load(); }

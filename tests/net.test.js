@@ -29,7 +29,7 @@ async function session({ guests = 1, seed = 99, hub: hubOpts = {}, money = 0, na
   const mine = await freshMine(seed);
   const s = { hub, state, mine, clients: [] };
   s.host = createHost({ transport: hub.connect('H'), getState: () => s.state, getMine: () => s.mine, now: () => hub.now, name: 'Ilari' });
-  for (let g = 0; g < guests; g++) s.clients.push(createGuest({ transport: hub.connect('G' + g), name: (names && names[g]) || 'Vieras' + (g + 1), now: () => hub.now }));
+  for (let g = 0; g < guests; g++) s.clients.push(createGuest({ transport: hub.connect('G' + g), name: (names && names[g]) || 'Vieras' + (g + 1), key: 'test-key-' + g, now: () => hub.now }));
   let tick = 0;
   s.run = async (n, hostIn = () => IN(), guestIn = () => IN()) => {
     for (let i = 0; i < n; i++, tick++) {
@@ -306,7 +306,7 @@ test('shared rules: one beacon set per team, a museum grant once per world, team
 });
 
 // ---------------------------------------------------------------- session life
-test('host leaves: guests are told; a silent host times out; a guest leaving frees its body and a rejoin gets its slice back', async () => {
+test('host leaves: guests are told; a silent host times out; a guest leaving frees its body and a rejoin with its key gets its slice back', async () => {
   const s = await session({ guests: 2, names: ['Aino', 'Eero'] });
   await s.ready();
   const [a, b] = s.clients;
@@ -314,9 +314,9 @@ test('host leaves: guests are told; a silent host times out; a guest leaving fre
   a.leave(); s.clients.shift();
   await s.run(30);
   assert.equal(s.host.guests.length, 1); assert.equal(s.mine.players.length, 2);
-  const back = createGuest({ transport: s.hub.connect('A2'), name: 'Aino', now: () => s.hub.now }); s.clients.push(back);
+  const back = createGuest({ transport: s.hub.connect('A2'), name: 'Aino 2', key: 'test-key-0', now: () => s.hub.now }); s.clients.push(back);
   await s.ready();
-  assert.equal(back.state.backpack.items[MAT_INDEX.coal], 3, 'the same name gets its backpack back (this session)');
+  assert.equal(back.state.backpack.items[MAT_INDEX.coal], 3, 'the same key gets its backpack back (the name is display only)');
   // silence: every message from the host dropped
   s.hub.setLink('H', 'G1', { drop: 1 });
   await s.run(60 * 11);

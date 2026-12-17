@@ -10,7 +10,7 @@ Written 2026-12-17 against release 0.43. This is the single-player-safe refactor
 | inside a guest's `player` slice | as above | `beacons` (one set per team), `relics`, `gear` (map gear tiers), `elevator` (the kit): the guest slice holds the **host's objects by reference** (`SHARED_PLAYER_KEYS`) |
 | `mine` (runtime) | the body in `mine.players[i]` (x, y, vx, vy, onGround, climbing, facing, hook, stun, heat / air of the hold tools, heatE / coldE exposure, aimAng, rhythm, ...) and the fields in `PLAYER_RT`: `digCd, buildCd, lastUse, precise, pend, pendT, aimLock, throwHold, throwAim, aimPreview, buildPreview, throwPreview, chargePreview, hookPreview, elevRode, elevDriven, scan, wedge, wedgeNote, climN, climSample, climLocal, climCool`; the fog's lamp bookkeeping `lcx, lcy, pend, last` | terrain (mat, den, build, prot), sand, trees, charges, elevator cabin and its request queue, beacons, fog mask, glint (computed for the local player), chunk bookkeeping |
 
-In single player the one slice **is** `state.player` / `state.backpack`: nothing new is saved. Guest slices are runtime only (a `WeakMap` keyed by the state object in `js/shared/party.js`); the persistence step (M3) saves them per player (`worlds/.../p/{userId}`).
+In single player the one slice **is** `state.player` / `state.backpack`: nothing new is saved. Guest slices live at runtime in a `WeakMap` keyed by the state object (`js/shared/party.js`); since M3 a multiplayer world saves them in its slot, keyed by each guest's stable key (see "Step M3" below).
 
 Charges carry their owner (`c.by`, multiplayer only, not in the save delta): a blast's minerals go to the owner's backpack; every player in range is thrown.
 
@@ -45,7 +45,7 @@ UI: `bus.actor` is the id of the player whose action is being simulated (null ou
 - A new mine or a level scene creates a fresh `mine.players` with one body: the host re-adds the guests (`addPlayer`) after `createMine`.
 - Toast throttles kept in module variables (backpack full, too hard) are global, so one player's toast can delay another's (UI only).
 - Players do not collide with each other (bodies overlap freely); sand and the elevator cabin treat every body as an obstacle.
-- Guest slices are not saved yet (M3). Map-only fields of a guest slice (`steps`) are unused: the map stays host-only.
+- Map-only fields of a guest slice (`steps`) are unused: the map stays host-only. (Guest slices are saved since M3.)
 
 
 # Step M2b: host-authoritative sync over an abstract transport (js/net)
@@ -137,8 +137,75 @@ Fake hub delivery, drops, jitter / reordering, junk decoding; a BroadcastChannel
 ## Known gaps after M2b
 
 - No real network carrier yet; `BroadcastChannel` trusts the self-declared sender id (own tabs only). The real transport must authenticate peers (the room's user id) and keep the 64 KB guest / 4 MB welcome limits in mind (a big welcome may need splitting into pages).
-- The guest has no shop / museum / craft UI yet: E at the shop sells the whole backpack; buying goes through `act` (tests) but has no guest screen. The shop view calls the economy directly on `state`: it needs an action layer to serve a guest.
-- Guest slices and the cash log are not saved (M3); a guest who leaves and rejoins with the same name in the same session gets its slice back (names are not authenticated).
-- Host-only flows have no countdown / notice for the guests yet (Uusi kaivos, levels): the guests simply re-join the new world.
+- (Done in M3, below:) the guest's shop / museum / craft UI through the economy port; guest slices and the cash log saved in the world; rejoin by a stable guest key instead of the name; countdowns for the host-only flows.
 - Hidden host tabs are throttled by the browser (see above); a real deployment needs the host's tab visible or a worker-driven loop.
 - Others' toasts and sounds on the host (a guest's blast, dig sounds) follow the M2a rules; a guest hears its own predicted dig and the host's events only as visuals.
+
+# Step M3 (+ parts of M4/M5): the multiplayer world saved locally, the guest's shop, host-only countdowns
+
+Written 2026-12-17. Still transport-independent (the dev carrier is BroadcastChannel). User decisions: one team cash; the host's world lives on the host's machine (the real carrier will most likely be WebRTC P2P, so the world is a LOCAL save slot, not a cloud db); when the host leaves the world is saved and the guests go back to the menu; single-player saves never mix with multiplayer worlds; a world can start from a copy of a single-player slot.
+
+## Save format (SAVE_VERSION 26)
+
+A multiplayer world is a normal save slot of a new kind. The blob of an mp slot:
+
+```
+{ v: 26, kind: 'mp',
+  party: { [guestKey]: { name, player: { hotbar, sel, upgrades, owned, gadgets, steps, ... }, backpack: { items } } },
+  cash: [ { by, what, amount, t, n }, ... ],          // the team cash log (last 100); n = the buyer's name
+  state: { ...exactly the single-player state (the host's own player is state.player / state.backpack) },
+  mineDelta: { ...exactly the single-player delta } }
+```
+
+- A single-player blob is unchanged (`{ v, state, mineDelta }`, no `kind` / `party` / `cash`). The v25 -> v26 migration changes nothing in the state; an old save loads as a single-player game with no party.
+- A slice holds only the per-player keys; the team keys (`beacons, relics, gear, elevator`, party.js `SHARED_PLAYER_KEYS`) are never saved in a slice (they are the host's, re-pointed on join).
+- On load every slice is validated like the host's own player: it is put into a copy of the world's unmigrated state in place of `state.player` / `state.backpack` and run through `migrate()` (same migrations, sanitizers, caps), then taken out again. Junk keys / entries are dropped, at most 32 guests (`PARTY_MAX`). The cash log goes through `sanitizeCashLog` (which now keeps `n`).
+- Slot meta (the index) carries `kind: 'mp'`; the start menu shows a "Moninpeli" badge and "Isännöi" instead of "Pelaa". Export / import keeps the kind (a bare blob with `kind: 'mp'` is accepted by `parseImport`).
+- `slots.copyToMp(fromId, name?)` ("Pohjaksi yksinpelin tallennus"): reads the single-player blob (else its .bak), writes a NEW slot with `kind: 'mp'`, an empty party and cash log (`mpWorld.mpBlobFrom`); the source slot's blob and card are not touched. An mp slot cannot be copied again.
+- `saver.save(state, mine, { mp: { party, cash } })` writes an mp blob (the party and log are serialized synchronously, like the state); `saver.load()` returns `{ state, mineDelta, kind: 'sp' | 'mp', party (Map), cash }`.
+
+## Guest identity
+
+- Each guest browser keeps a random key in localStorage (`kaivos:guestKey`, 22 url-safe characters; `?as=2` gives a second dev tab of the same browser its own key `kaivos:guestKey:2`) and sends it in `hello` as `key`. The guest caches nothing else: no world, no slice.
+- The host's `party` map is key -> `{ name, player, backpack }` (the live slice objects). A joining key that is in it gets that slice back (backpack, tools, upgrades, hotbar); a new key gets a fresh slice and an entry. The name is display only (the newest name is kept). This replaces M2b's name-based rejoin.
+- Refusals: no / malformed key -> `refuse { reason: 'key' }`; a key already playing (the same browser in another tab) -> `'inUse'`.
+- Player ids (`g1`, `g2`, ...) are still per session; cash log entries get the buyer's name (`n`) from the roster when the host refreshes the shared keys, so a saved log keeps who bought.
+
+## Host lifecycle (main.js)
+
+- Start menu -> Moninpeli (desktop): "Uusi moninpelimaailma" (the new-game form, `{ kind: 'new', mp: true }`), "Liity peliin" (opens `?mp=join`), the list of own worlds, and "Pohjaksi yksinpelin tallennus" (every single-player slot with "Tee moninpelimaailma" -> `{ kind: 'copyMp', from }`).
+- Opening an mp slot hosts it at once (`startHost()` after the mine is built; if the save resumes inside a level, hosting starts on the way out of it). `world = { kind: 'mp', party }`; the cash log is enabled with the saved entries.
+- F3 "Isännöi tässä välilehdessä" in a single-player game saves it, copies it into a new mp slot, switches this tab to the copy and hosts it (toast "Moninpelimaailma luotu: ..."). The single-player slot is not written again.
+- Autosave every 30 s in an mp world (60 s in single player), on a guest leaving, on `pagehide` (a save already running gets a second one queued; then the guests get `bye`), "Lopeta moninpeli" and Päävalikko. Guests never save.
+
+## Economy port: the guest's shop, museum, inventory and crafting
+
+`js/net/econPort.js`: the shop (`shopView`), museum, inventory (drop, hotbar drag) and crafting menu change the game only through a port.
+- `localEconomy(state)`: the model directly (single player, host): results at once, exactly as before.
+- `remoteEconomy(client)`: each method is a guest action (`client.act`) and returns a Promise of the host's result. The shop disables its buttons while waiting (optimistic disabling; the tabs and Sulje stay live), shows the answer in its message line and as a toast, and redraws when the guest's copy of the state changes (polling a signature of money, backpack, storage, upgrades, tools, orders, museum every 250 ms). The host sends the changed shared keys and the guest's slice BEFORE the answer, so the screen redraws with them.
+- Guest shop view: the shared market and team cash, the guest's own backpack / upgrades / tools. Host-only parts are shown as such: the map pack ("Vain isäntä"), Matkat (no map button; beacons teleport through `beaconGo`), Uusi kaivos (a note instead of the button and the next-mine panel). The order board is not ticked and `markSeen` is not run on the guest (they are the host's).
+- New guest actions (actions.js): `storeAll` now at the chest OR the shop, `storeOne {mat}` (shop), `buyUpgradesMax {line, prefer}` (shop), `drop {key, n | 'all'}` (anywhere, also in a level), `setHotbar {hotbar, sel}` (anywhere: same length, each slot empty / an owned tool / a recipe, nothing twice).
+- A guest's E at the shop opens the shop, at the museum the museum; C opens the crafting menu (choosing a recipe sends the hotbar), I the inventory.
+
+## Host-only flows: countdowns
+
+- `host.countdown(kind, seconds, fn)`: every whole second the guests get `note { k: kind, s: seconds left }` (and the host an `onEvent('countdown')`), then `fn()` runs on the host. `cancelCountdown()` sends `s: -1`. A new countdown replaces a running one.
+- main.js `hostFlow(kind, fn)`: with guests in, a 10 s countdown first, else at once (single player unchanged). Used for Uusi kaivos (`newMine`), entering a level from the map (`level`) and the deeper home mine after a drill claim (`deepen`). Leaving a level is immediate.
+- The banner (`.net-notice`, plain text): guests "Isäntä tekee uuden kaivoksen 0:07", "Isäntä vie joukkueen tasolle 0:07", "Kaivos syvenee 0:07"; the host "Uusi kaivos 0:07 – vieraat näkevät laskurin". After the flow the guests re-join the new world as before (`ep` + 1).
+- The guests have no map scene: the host's position is shown read-only in their Moninpeli panel ("Isäntä on kartalla, ruudussa (2, -1)" / "kaivoksessa" / "tasolla") from a new shared key `where` `{ scene, level }` and the shared `map.pos`. The `ping` action and its toast on the host stay (no guest UI sends it yet).
+
+## Tests
+
+`tests/mpworld.test.js` (11): guest keys (format, kept in storage, dev suffix, no storage); refusals (no key, key in use) and a fresh slice for an unknown key; an mp world saved and loaded is identical (state as a single-player load gives it, terrain cell for cell, every party slice, the cash log with names; a second save writes the same party / log / delta); rejoin from a saved world (the returning key gets its backpack and drill back under a new name, an unknown key starts empty, absent guests stay in the party); slice validation (bad keys / entries dropped, junk amounts cleaned, unowned tools removed, missing fields get defaults, never the host's values); migration v25 -> v26 (single-player shape kept, old mp blobs' slices migrated); "Pohjaksi yksinpelin tallennus" (the source blob and card byte-for-byte unchanged, the copy loads as mp, an mp slot cannot be copied, export / import keeps the kind); the guest shop through `remoteEconomy` over the fake hub (not at the shop, a tool bought from the team cash, refused without enough money, host-only steps, a sale moves the shared market and pays exactly like a local sale, sell all, store one / all, drop, hotbar valid / invalid, cash log name); upgrades through the port; the countdown sequence 10 ... 0 then the guest rebuilds the new mine, and a cancelled one (-1, never runs); `where` and the host's hex. `tests/net.test.js`: the rejoin test now uses the key. Whole suite: 960 tests.
+
+Playwright smoke `/tmp/smoke-mp/smoke-m3.cjs` (no web server: `page.route` on http://kaivos.test/): a single-player game -> Moninpeli -> Tee moninpelimaailma -> hosting the copy; a guest tab joins, the host puts it at the shop with two minerals, the guest opens the shop with E, buys the drill (team cash 30 000 -> 25 000, the host does not get it), sells all (money up); host saves and reloads the world (the guest sees "hostLeft"), Jatka reopens and hosts it; the guest rejoins with the same key, same backpack and tools; the single-player slot is byte-for-byte unchanged; the host's real Uusi kaivos shows 0:10 on both screens, the mine changes only after it, the guest rebuilds it. No console errors. Screenshots `m3-*.png`. `smoke-net.cjs` still passes (it waits for the copy).
+
+## Known gaps after M3
+
+- The real carrier is still open; persistence is local to the host's machine by decision (no cloud db, no encryption of locked games: decision 3's lock belongs to the carrier / lobby step).
+- Guests have no map view: the host's hex is shown read-only; there is no guest UI that sends a "Mennään tänne" ping yet (the action exists).
+- Guests start at the shop on every join (the last position is not saved per player).
+- The shop's remote redraw polls the guest's state; long lists (the market) redraw only their list, other tabs re-render when nothing is focused.
+- Countdowns: the host can still act during the 10 s (e.g. go to the map); a newer flow replaces the older one. An event level ending, a mineral cache finishing and leaving a level are immediate (no countdown).
+- The event shop, the hoard loadout and contracts / the merchant are host-only screens; a guest in a level has no event shop.
+

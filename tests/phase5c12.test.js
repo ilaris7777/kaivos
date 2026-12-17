@@ -50,12 +50,12 @@ const FROM = { x: 13.8, y: 25 };
 const IN = (i) => { const x = i % 64, y = (i - x) / 64; return x >= 11 && x <= 16 && y >= 11 && y <= 19; };
 
 test('save v25: SAVE_VERSION, the chain, faults on new games and new mines, a v24 save keeps its mine without faults and gets the two lines at 0', () => {
-  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 26); assert.equal(migrations.length, 25); assert.equal(GEN_VERSION, 7);
   const s = newGame(5);
   assert.equal(s.mine.faults, true); assert.equal(s.player.upgrades.wedgeDepth, 0); assert.equal(s.player.upgrades.swingPower, 0);
   const old = JSON.parse(JSON.stringify(s)); old.v = 24; delete old.mine.faults; delete old.player.upgrades.wedgeDepth; delete old.player.upgrades.swingPower; old.money = 321; old.player.upgrades.hookLen = 4;
   const out = migrate({ v: 24, state: old });
-  assert.equal(out.v, 25); assert.equal(out.mine.faults, false); assert.equal(out.player.upgrades.wedgeDepth, 0); assert.equal(out.player.upgrades.swingPower, 0);
+  assert.equal(out.v, 26); assert.equal(out.mine.faults, false); assert.equal(out.player.upgrades.wedgeDepth, 0); assert.equal(out.player.upgrades.swingPower, 0);
   assert.equal(out.money, 321); assert.equal(out.player.upgrades.hookLen, 4); assert.equal(out.mine.seed, s.mine.seed);
   const old2 = JSON.parse(JSON.stringify(s)); old2.v = 24; old2.mine.faults = true;   // even a stray flag: the v24 mine was made before faults
   assert.equal(migrate({ v: 24, state: old2 }).mine.faults, false);

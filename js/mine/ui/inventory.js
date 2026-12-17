@@ -1,4 +1,5 @@
-// Inventory overlay: backpack + storage chest contents, relics and upgrades. ctx: { state, onClose }
+// Inventory overlay: backpack + storage chest contents, relics and upgrades. ctx: { state, onClose, econ? } (econ: a multiplayer guest's port, js/net/econPort.js:
+// a drop and a hotbar change are also sent to the host, which owns the guest's backpack and hotbar)
 import { h } from '../../shared/dom.js';
 import { t } from '../../shared/i18n.js';
 import { RELICS } from '../../map/data/relics.js';
@@ -53,7 +54,7 @@ export function openInventory(root, ctx) {
         if (dropNeedsConfirm(i.key, i.amount) && !stillSure) {
           armed = i.key; armedAt = now;
           setTimeout(() => { if (armed === i.key && performance.now() - armedAt >= 2990) { armed = null; refreshKeep(i.key); } }, 3000);
-        } else { dropItem(state, i.key); armed = null; }
+        } else { dropItem(state, i.key); if (ctx.econ) ctx.econ.drop(i.key); armed = null; }   // a guest: dropped here at once, and the host drops it from the real backpack
         refreshKeep(i.key);
       } });
   };
@@ -97,6 +98,7 @@ export function openInventory(root, ctx) {
   }
   function apply(item, from, to) {
     state.player.hotbar = dropOnHotbar(state.player.hotbar, item, from, to);
+    if (ctx.econ) ctx.econ.setHotbar(state.player.hotbar, state.player.sel);   // a guest: the host keeps the slice, so it gets the new layout
     picked = null; sig = ''; render();
   }
   function startDrag(e, el, item, from) {

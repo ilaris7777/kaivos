@@ -104,7 +104,7 @@ test('expiry drops the order (and its partial delivery) and a new one appears', 
 test('migration v4 -> v5 gives an empty board that fills on first tick', () => {
   const st = newGame(21); st.v = 4; delete st.orders;
   const out = migrate({ v: 4, state: st });
-  assert.equal(out.v, SAVE_VERSION); assert.equal(SAVE_VERSION, 25);
+  assert.equal(out.v, SAVE_VERSION); assert.equal(SAVE_VERSION, 26);
   assert.deepEqual(out.orders.list, []);
   O.tickOrders(out, 0); assert.equal(out.orders.list.length, 3);
   assert.equal(newGame(1).orders.list.length, 0);

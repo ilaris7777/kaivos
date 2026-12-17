@@ -292,7 +292,7 @@ test('merchant shop: ONE discounted step pack per stop, goods go to the backpack
 });
 
 test('v5 saves get a merchant (never on the player) and no contracts; corrupt data is repaired', () => {
-  assert.equal(SAVE_VERSION, 25);
+  assert.equal(SAVE_VERSION, 26);
   const st = newGame(41); st.v = 5; delete st.wanderer; delete st.contracts; st.money = 321;
   const out = migrate({ v: 5, state: st });
   assert.equal(out.v, SAVE_VERSION); assert.equal(out.money, 321); assert.deepEqual(out.contracts, []);

@@ -268,11 +268,11 @@ test('loot once: the vault chest pays money, gems and (25 %) a relic, scaled by 
 });
 
 test('save v17: migration from v16 adds map.abandoned and level; a v1 save migrates; junk visit records are dropped', () => {
-  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
+  assert.equal(SAVE_VERSION, 26); assert.equal(migrations.length, 25);
   const old = newGame(9); old.v = 16; delete old.map.abandoned; delete old.level; old.money = 77; old.map.pos = { q: 3, r: -2 };
   const out = migrate({ v: 16, state: old });
-  assert.equal(out.v, 25); assert.deepEqual(out.map.abandoned, {}); assert.equal(out.level, null); assert.equal(out.money, 77); assert.deepEqual(out.map.pos, { q: 3, r: -2 });
-  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 25); assert.deepEqual(migrate({ v: 1, state: { seed: 3 } }).map.abandoned, {});
+  assert.equal(out.v, 26); assert.deepEqual(out.map.abandoned, {}); assert.equal(out.level, null); assert.equal(out.money, 77); assert.deepEqual(out.map.pos, { q: 3, r: -2 });
+  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 26); assert.deepEqual(migrate({ v: 1, state: { seed: 3 } }).map.abandoned, {});
   assert.deepEqual(sanitizeAbandoned({ '3,-4': { visited: true, opened: true }, '5,6': { opened: 'yes' }, 'x,y': { opened: true }, '1,1': null, '2,2': 5 }), { '3,-4': { visited: true, opened: true, active: false }, '5,6': { visited: true, opened: false, active: false } });
   assert.deepEqual(sanitizeAbandoned(null), {}); assert.deepEqual(sanitizeAbandoned([1]), {});
   const withLevel = newGame(9); withLevel.level = { kind: 'abandoned', q: 1, r: 1 };

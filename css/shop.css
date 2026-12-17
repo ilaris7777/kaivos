@@ -253,3 +253,4 @@
 .hrd-reason{font-weight:700;font-size:16px}
 .hrd-val{white-space:nowrap;color:#ffd75e}
 @media (max-width:600px){.shp-box.hrd-box{height:100%;border-radius:0}.hrd-step .shp-btn{padding:6px 8px}}
+.shp-box.busy{cursor:progress}

@@ -54,7 +54,7 @@ export function openCraft(root, ctx) {
         : [h('span', { class: 'cost' + (s.can ? ' ok' : ' no'), text: t('ui.craft.beacon', { n: Math.max(0, s.beaconFree) }) })];
       if (r.id === 'elevator') costs.push(h('span', { class: 'cost' + (s.kits > 0 || state.mine.elevator ? ' ok' : ' no'), text: t('ui.craft.elevator', { n: s.kits }) }));
       const slot = state.player.hotbar.indexOf(r.id);
-      return h('button', { class: 'recipe' + (s.can ? '' : ' dim'), type: 'button', onclick: () => { chooseRecipe(state, r.id); close(); } },
+      return h('button', { class: 'recipe' + (s.can ? '' : ' dim'), type: 'button', onclick: () => { chooseRecipe(state, r.id); if (ctx.econ) ctx.econ.setHotbar(state.player.hotbar, state.player.sel); close(); } },
         h('span', { class: 'slot-icon big' }, makeIcon(r.id)),
         h('span', { class: 'rbody' }, h('span', { class: 'rname', text: t(r.name) }), h('span', { class: 'costs' }, costs)),
         h('span', { class: 'rslot', text: slot >= 0 ? t('ui.craft.inSlot', { n: slot + 1 }) : t('ui.craft.select') }));

@@ -45,3 +45,6 @@
   .mn-grid { grid-template-columns: 1fr; }
   .mn-card { flex-direction: column; gap: 6px; }
 }
+.mn-badge.mn-mp { background: #6ee0ff; color: #0d2430; margin-right: 4px; }
+.mn-copy { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.mn-copy .mn-card-body { flex: 1; }

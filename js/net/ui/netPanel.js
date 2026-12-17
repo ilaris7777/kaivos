@@ -25,25 +25,27 @@ export function whatLabel(what) {
 }
 
 /**
- * createNetPanel(root, { role: 'host' | 'guest', getState(), roster() -> [[id, name], ...], localId(), hint (host: the guest tab's URL), onStop() }).
+ * createNetPanel(root, { role: 'host' | 'guest', getState(), roster() -> [[id, name], ...], localId(), hint (host: the guest tab's URL), onStop(), where() -> text (guest: where the host is) }).
  * Returns { update(), destroy() }; update() redraws only when the roster or the log changed.
  */
 export function createNetPanel(root, ctx) {
-  const list = h('ul', { class: 'net-roster' }), log = h('ul', { class: 'net-log' }), head = h('p', { class: 'net-head' });
+  const list = h('ul', { class: 'net-roster' }), log = h('ul', { class: 'net-log' }), head = h('p', { class: 'net-head' }), where = h('p', { class: 'muted net-where' });
   const btns = h('div', { class: 'row' });
   if (ctx.role === 'host' && ctx.hint) btns.append(h('button', { class: 'btn small', type: 'button', text: t('net.openGuest'), onclick: () => { try { window.open(ctx.hint, '_blank'); } catch (e) { /* blocked */ } } }));
   btns.append(h('button', { class: 'btn small', type: 'button', text: t(ctx.role === 'host' ? 'net.stop' : 'net.leave'), onclick: () => ctx.onStop() }));
   const el = h('div', { class: 'net-panel panel', role: 'region', 'aria-label': t('net.title') },
-    h('h3', { text: t('net.title') }), head, list, h('p', { class: 'muted net-sub', text: t('net.cashLog') }), log, btns);
+    h('h3', { text: t('net.title') }), head, where, list, h('p', { class: 'muted net-sub', text: t('net.cashLog') }), log, btns);
   root.append(el);
   let key = '';
   const nameOf = (id, ros) => { const r = ros.find((x) => x[0] === id); return r ? r[1] : id; };
   return {
     update() {
       const st = ctx.getState(), ros = ctx.roster() || [], lg = (st && cashLog(st)) || [];
-      const k = JSON.stringify(ros) + '|' + lg.length + '|' + (lg.length ? lg[lg.length - 1].t : 0) + '|' + ctx.localId();
+      const wh = ctx.where ? ctx.where() : '';
+      const k = JSON.stringify(ros) + '|' + lg.length + '|' + (lg.length ? lg[lg.length - 1].t + (lg[lg.length - 1].n || '') : 0) + '|' + ctx.localId() + '|' + wh;
       if (k === key) return;
       key = k;
+      where.textContent = wh; where.hidden = !wh;
       head.textContent = t('net.players', { n: ros.length, max: MAX_PLAYERS });
       list.replaceChildren(...ros.map(([id, nm], i) => {
         const li = h('li', {}); li.style.borderLeft = '6px solid ' + COL[i % COL.length];
@@ -51,7 +53,7 @@ export function createNetPanel(root, ctx) {
         return li;
       }));
       const last = lg.slice(-5).reverse();
-      log.replaceChildren(...(last.length ? last.map((e) => h('li', { text: t('net.bought', { name: nameOf(e.by, ros), what: whatLabel(e.what), money: money(e.amount) }) })) : [h('li', { class: 'muted', text: t('net.cashLogEmpty') })]));
+      log.replaceChildren(...(last.length ? last.map((e) => h('li', { text: t('net.bought', { name: e.n || nameOf(e.by, ros), what: whatLabel(e.what), money: money(e.amount) }) })) : [h('li', { class: 'muted', text: t('net.cashLogEmpty') })]));
     },
     destroy() { el.remove(); },
   };

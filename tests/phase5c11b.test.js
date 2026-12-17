@@ -45,11 +45,11 @@ function onCache(seed = 42, code = 1) {
 
 // ---------- save ----------
 test('save v24: SAVE_VERSION, the chain, newGame has map.hoards and stats.hoardBest; a v23 save migrates', () => {
-  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
+  assert.equal(SAVE_VERSION, 26); assert.equal(migrations.length, 25);
   const st = game(5); assert.deepEqual(st.map.hoards, {}); assert.equal(st.stats.hoardBest, 0);
   const old = json(st); delete old.map.hoards; delete old.stats.hoardBest; old.v = 23;
   const m = migrate({ v: 23, state: old });
-  assert.equal(m.v, 25); assert.deepEqual(m.map.hoards, {}); assert.equal(m.stats.hoardBest, 0);
+  assert.equal(m.v, 26); assert.deepEqual(m.map.hoards, {}); assert.equal(m.stats.hoardBest, 0);
   // junk is cleaned
   const bad = json(st); bad.map.hoards = { 'x,y': { used: true }, '3,4': { used: true, tier: 9, alloc: { 7: 50, foo: 2 }, run: { units: { 7: -3, 8: 2.5 } }, res: { reason: 'boom', t: 5 } } }; bad.stats.hoardBest = -4;
   const c = migrate({ v: 24, state: bad });

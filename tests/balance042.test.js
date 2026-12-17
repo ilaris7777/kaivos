@@ -17,7 +17,7 @@ import { newGame, SAVE_VERSION } from '../js/shared/state.js';
 import { t } from '../js/shared/i18n.js';
 
 test('0.42: no save version change, event generator version unchanged (scale 1 = the old level)', () => {
-  assert.equal(SAVE_VERSION, 25); assert.equal(EVENT_GEN_VERSION, 1);
+  assert.equal(SAVE_VERSION, 26); assert.equal(EVENT_GEN_VERSION, 1);
 });
 
 test('event ramp: slots 0-2 (the first hour of play) are smaller, slot 3 on is full size; the ramp only grows', () => {

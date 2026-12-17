@@ -22,12 +22,12 @@ export const HOST_TIMEOUT_MS = 10000;   // a guest whose host is silent this lon
 export const RATE = Object.freeze({ msgPerS: 60, msgBurst: 120, actPerS: 6, actBurst: 12, floodKick: 600 });
 
 /** Host -> guest: hello reply 'welcome' | 'refuse', 'f' (frame), 'kv' (one shared key), 'me' (the guest's own slice), 'ck' (full chunks), 'res' (action result),
- *  'toast', 'ping' (a hex ping), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
-export const HOST_MSG = new Set(['welcome', 'refuse', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'reset', 'bye', 'kick']);
+ *  'toast', 'ping' (a hex ping), 'note' (a host-only flow's countdown: k kind, s seconds left, -1 = cancelled), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
+export const HOST_MSG = new Set(['welcome', 'refuse', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'note', 'reset', 'bye', 'kick']);
 export const GUEST_MSG = new Set(['hello', 'in', 'act', 'bye']);
 
 /** Why a hello was refused (shown as t('net.refuse.' + reason)). */
-export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name']);
+export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name', 'key', 'inUse']);
 
 /** Compare a hello's versions with ours: null when they match, else the first mismatching field. */
 export function versionMismatch(v) {

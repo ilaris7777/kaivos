@@ -42,7 +42,9 @@ export function sanitizeCashLog(raw) {
   const out = [];
   for (const e of Array.isArray(raw) ? raw.slice(-CASH_LOG_MAX) : []) {
     if (!e || typeof e !== 'object' || typeof e.by !== 'string' || typeof e.what !== 'string' || !Number.isFinite(e.amount) || !(e.amount > 0)) continue;
-    out.push({ by: e.by.slice(0, 24), what: e.what.slice(0, 40), amount: r2(e.amount), t: Number.isFinite(e.t) ? Math.max(0, Math.round(e.t)) : 0 });
+    const o = { by: e.by.slice(0, 24), what: e.what.slice(0, 40), amount: r2(e.amount), t: Number.isFinite(e.t) ? Math.max(0, Math.round(e.t)) : 0 };
+    if (typeof e.n === 'string') { const n = e.n.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, 16).trim(); if (n) o.n = n; }   // the buyer's name (the host fills it in: ids are per session, names outlive them in a saved world)
+    out.push(o);
   }
   return out;
 }

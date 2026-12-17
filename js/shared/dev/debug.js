@@ -70,6 +70,7 @@ export function createDebug(root, ctx) {
       })),
       ctx.multiplayer ? h('p', { class: 'muted', text: t('net.dbg.title') }) : null,
       ctx.multiplayer ? h('div', { class: 'row' }, btn('net.dbg.host', () => { if (ctx.multiplayer.host()) api.toggle(false); })) : null,   // js/net over BroadcastChannel: a second tab joins with ?mp=join
+      ctx.multiplayer ? h('p', { class: 'muted', text: t('net.dbg.hostNote') }) : null,
       h('div', { class: 'row' }, btn('ui.dbg.chunks', () => { showChunks = !showChunks; if (!showChunks) clearGrid(); }), btn('ui.close', () => api.toggle(false))));
     root.append(el);
   }

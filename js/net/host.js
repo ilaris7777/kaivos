@@ -15,6 +15,7 @@ import { chargesDelta } from '../mine/model/blast.js';
 import { encodeFog } from '../mine/model/fog.js';
 import { playerCtx, addPartyMember, removePartyMember, HOST_ID, SHARED_PLAYER_KEYS } from '../shared/party.js';
 import { enableCashLog, cashLog } from '../shared/cashLog.js';
+import { cleanGuestKey } from '../shared/mpWorld.js';
 import { bus } from '../shared/bus.js';
 import { CH } from '../mine/model/sand.js';
 import { runAction } from './actions.js';
@@ -43,6 +44,7 @@ function sharedValues(state, mine, roster, fog) {
   out.cash = cashLog(state) || [];
   out.trees = mine.trees.map((t) => (t.gone ? 2 : t.cut ? 1 : 0));
   out.roster = roster;
+  out.where = { scene: state.scene === 'map' ? 'map' : 'mine', level: state.level && typeof state.level.kind === 'string' ? state.level.kind : null };   // where the host is (the guests' panel: "Isäntä on kartalla")
   if (fog !== undefined) out.fog = fog;
   return out;
 }
@@ -56,19 +58,23 @@ function meValue(ctx) {
 /**
  * Start hosting. opts: transport, getState(), getMine() (the live objects: a new mine or a level is noticed and every guest re-joins it),
  * name (the host's display name), now() (ms clock for timeouts and rates), versions (tests), onEvent(type, data) for the UI:
- * 'join' { pid, name }, 'leave' { pid, name, reason }, 'ping' { pid, name, q, r }, 'reject' { pid, reason }.
+ * 'join' { pid, name, back }, 'leave' { pid, name, reason }, 'ping' { pid, name, q, r }, 'reject' { pid, reason }, 'countdown' { kind, left }.
+ * party: Map(guestKey -> { name, player, backpack }), the world's saved guests (M3, shared/mpWorld.js). The host keeps it current: a joining guest whose
+ * key is in it gets that slice back (backpack, tools, upgrades), a new key gets a fresh slice and an entry; the entries are the live slices, so saving
+ * the map (partyToSave) always writes what the guests have now. Default: an empty map (the world keeps no guests).
  */
 export function createHost(opts) {
   const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
   const hostName = cleanName(opts.name) || 'Isäntä';
   const guests = new Map();        // peerId -> guest record
   const buckets = new Map();       // peerId -> rate bucket (also for peers that have not joined)
-  const kicked = new Set(), parked = new Map();   // parked: name -> slice of a guest who left (rejoin with the same name gets it back, this session)
+  const kicked = new Set(), party = opts.party instanceof Map ? opts.party : new Map();   // party: guest key -> slice (the world's guests; a rejoin with the same key gets its slice back)
   const stats = { frames: 0, rejected: {}, inputs: 0, dropped: 0 };
   const kv = new Map();            // key -> { v, json }
   let tick = 0, seq = 0, ep = 1, closed = false;
   let cur = null;                  // { mine, mat, den, build (shadows), ver (chunk versions), due, left (re-sends), sweep, win }
   let lastEl = '', lastCh = '';
+  let cd = null;                   // a running countdown { kind, end (tick), left (last whole second sent), fn }
   const offs = [];
 
   const reject = (g, reason) => { stats.rejected[reason] = (stats.rejected[reason] || 0) + 1; if (g) emit('reject', { pid: g.pid, reason }); };
@@ -99,8 +105,14 @@ export function createHost(opts) {
   }
 
   // ---- shared state versions
+  function nameCash(st) {          // the buyer's name on each new cash log entry (ids are per session; a saved world keeps the names)
+    const log = cashLog(st); if (!log) return;
+    for (const e of log) if (e.n === undefined) { const r = roster().find((x) => x[0] === e.by); e.n = r ? r[1] : ''; }
+  }
   function refreshKv(withFog) {
-    const st = opts.getState(), vals = sharedValues(st, cur.mine, roster(), withFog ? encodeFog(cur.mine) : undefined), out = {};
+    const st = opts.getState();
+    nameCash(st);
+    const vals = sharedValues(st, cur.mine, roster(), withFog ? encodeFog(cur.mine) : undefined), out = {};
     for (const [k, val] of Object.entries(vals)) {
       const json = JSON.stringify(val === undefined ? null : val), e = kv.get(k);
       if (!e) kv.set(k, { v: 1, json });
@@ -145,16 +157,18 @@ export function createHost(opts) {
     if (v) { reject(null, 'version'); send(peer, { t: 'refuse', reason: 'version', field: v, host: versions }); return; }
     let g = guests.get(peer);
     if (!g) {
-      const name = cleanName(msg.name);
+      const name = cleanName(msg.name), key = cleanGuestKey(msg.key);
       if (!name) { send(peer, { t: 'refuse', reason: 'name' }); return; }
+      if (!key) { send(peer, { t: 'refuse', reason: 'key' }); return; }
+      if ([...guests.values()].some((x) => x.key === key)) { reject(null, 'inUse'); send(peer, { t: 'refuse', reason: 'inUse' }); return; }   // the same browser in another tab
       if (guests.size + 1 >= MAX_PLAYERS) { reject(null, 'full'); send(peer, { t: 'refuse', reason: 'full' }); return; }
-      const pid = freePid();
-      g = { peer, pid, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9 };
+      const pid = freePid(), st = opts.getState(), saved = party.get(key);
+      g = { peer, pid, key, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9 };
       guests.set(peer, g);
-      addPartyMember(opts.getState(), pid, parked.get(name));
-      parked.delete(name);
+      const ctx = addPartyMember(st, pid, saved ? { player: saved.player, backpack: saved.backpack } : undefined);
+      party.delete(key); party.set(key, { name, player: ctx.player, backpack: ctx.backpack });   // the live slice (re-inserted: the newest player last)
       placeBody(g);
-      emit('join', { pid, name });
+      emit('join', { pid, name, back: !!saved });
     } else if (now() - g.welcomedAt < 2000) return;   // a joined guest asking again (it missed the welcome, or a new world): at most every 2 s
     g.welcomedAt = now();
     welcome(g);
@@ -164,7 +178,7 @@ export function createHost(opts) {
     if (!g) return;
     guests.delete(peer);
     const st = opts.getState(), ctx = playerCtx(st, g.pid);
-    parked.set(g.name, { player: ctx.player, backpack: ctx.backpack });
+    party.set(g.key, { name: g.name, player: ctx.player, backpack: ctx.backpack });   // kept for the save and a rejoin
     removePartyMember(st, g.pid);
     if (cur) removePlayer(cur.mine, g.pid);
     emit('leave', { pid: g.pid, name: g.name, reason });
@@ -194,6 +208,7 @@ export function createHost(opts) {
     if (!res.ok) reject(g, res.reason || 'fail');
     g.acts.set(id, res);
     if (g.acts.size > 32) g.acts.delete(g.acts.keys().next().value);
+    if (res.ok) refreshKv(false);                   // the changed slice / money / market go out BEFORE the answer, so the guest's screen redraws with them
     send(g.peer, { t: 'res', id, r: res });
     if (res.ok && name === 'ping') { send('*', { t: 'ping', by: g.pid, q: res.q, r: res.r }); emit('ping', { pid: g.pid, name: g.name, q: res.q, r: res.r }); }
   }
@@ -313,6 +328,13 @@ export function createHost(opts) {
 
   enableCashLog(opts.getState());
 
+  function tickCountdown() {
+    if (!cd) return;
+    const left = Math.max(0, Math.ceil((cd.end - tick) / 60));
+    if (left !== cd.left) { cd.left = left; send('*', { t: 'note', k: cd.kind, s: left }); emit('countdown', { kind: cd.kind, left }); }
+    if (tick >= cd.end) { const fn = cd.fn; cd = null; try { const r = fn && fn(); if (r && r.catch) r.catch((e) => console.error(e)); } catch (e) { console.error(e); } }
+  }
+
   return {
     get tick() { return tick; }, get seq() { return seq; }, get ep() { return ep; }, stats,
     get guests() { return [...guests.values()].map((g) => ({ pid: g.pid, name: g.name, peer: g.peer, queued: g.q.length })); },
@@ -330,10 +352,24 @@ export function createHost(opts) {
         updateMine(m, st, map, dt);
       } else for (const g of guests.values()) { if (g.q.length) { g.consumed = g.q[g.q.length - 1].s; g.last = g.q[g.q.length - 1].inp; g.q.length = 0; } }
       tick++;
+      tickCountdown();
       if (tick % KV_EVERY === 0) refreshKv(tick % FOG_EVERY === 0);
       if (tick % FRAME_EVERY === 0) sendFrame();
       if (tick % 60 === 0) { const t = now(); for (const g of [...guests.values()]) if (t - g.heard > GUEST_TIMEOUT_MS) leave(g.peer, 'timeout'); }
     },
     kick, close,
+    /** The world's guests (Map key -> live slice): what the mp save writes (mpWorld.partyToSave). The active guests' slices are refreshed first. */
+    party() { const st = opts.getState(); for (const g of guests.values()) { const c = playerCtx(st, g.pid); party.set(g.key, { name: g.name, player: c.player, backpack: c.backpack }); } return party; },
+    /**
+     * A host-only flow with a notice (decision 5): every guest sees "kind" with the seconds left (a 'note' message each whole second), then fn() runs
+     * (the new mine, the level, the deeper mine). kind: 'newMine' | 'level' | 'deepen' | 'home'. A countdown already running is replaced. seconds 0 = at once.
+     */
+    countdown(kind, seconds, fn) {
+      if (closed) { if (fn) fn(); return; }
+      cd = { kind: String(kind).slice(0, 12), end: tick + Math.max(0, Math.round(seconds * 60)), left: -1, fn };
+      tickCountdown();
+    },
+    cancelCountdown() { if (cd) { send('*', { t: 'note', k: cd.kind, s: -1 }); emit('countdown', { kind: cd.kind, left: -1 }); cd = null; } },
+    get counting() { return cd ? { kind: cd.kind, left: cd.left } : null; },
   };
 }

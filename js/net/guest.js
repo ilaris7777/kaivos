@@ -22,6 +22,7 @@ import { RECIPE_INDEX } from '../mine/data/recipes.js';
 import { MATERIALS } from '../mine/data/materials.js';
 import { SHARED_PLAYER_KEYS } from '../shared/party.js';
 import { enableCashLog, cashLog, sanitizeCashLog } from '../shared/cashLog.js';
+import { cleanGuestKey, newGuestKey } from '../shared/mpWorld.js';
 import { bus } from '../shared/bus.js';
 import {
   VERSIONS, FRAME_EVERY, INPUT_REDUNDANCY, HOST_TIMEOUT_MS, HOST_MSG,
@@ -35,13 +36,14 @@ const ASK_AGAIN_MS = 400;           // a chunk / key asked for is asked again af
 const BAD_KEYS = new Set(['player', 'backpack', 'settings', 'scene', 'stats', '__proto__', 'constructor', 'prototype']);
 
 /**
- * opts: transport, name, settings (the guest's own device settings, kept local), now() (ms), versions (tests), build(args) -> Promise<mine>
+ * opts: transport, name, key (this browser's stable guest key, shared/mpWorld.js guestKeyFrom: the host gives a returning key its backpack and tools back;
+ * default a fresh random key = a new player), settings (the guest's own device settings, kept local), now() (ms), versions (tests), build(args) -> Promise<mine>
  * (default createMine), onEvent(type, data): 'ready' (first world), 'reset' (a new mine / level: swap the renderer), 'refused' { reason, field },
- * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' }, 'toast' { key, vars }, 'ping' { by, q, r }.
+ * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' }, 'toast' { key, vars }, 'ping' { by, q, r }, 'notice' { kind, left } (a host-only flow's countdown; left -1 = cancelled).
  */
 export function createGuest(opts) {
   const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
-  const name = cleanName(opts.name) || 'Vieras', build = opts.build || createMine;
+  const name = cleanName(opts.name) || 'Vieras', build = opts.build || createMine, key = cleanGuestKey(opts.key) || newGuestKey();
   let status = 'connecting', reason = null, hostId = null, pid = null, ep = 0, state = null, mine = null, building = 0;
   let helloAt = -1e9, heard = now(), seqIn = 0, acked = 0, lastFrame = 0, hostTick = 0, tickEst = 0, steps = 0;
   let pending = [], hist = [], predicting = true, ease = null;
@@ -238,7 +240,7 @@ export function createGuest(opts) {
   }
 
   // ---- messages
-  const hello = () => ({ t: 'hello', v: versions, name });
+  const hello = () => ({ t: 'hello', v: versions, name, key });
   offs.push(tr.onMessage((from, m) => {
     if (!m || !HOST_MSG.has(m.t)) return;
     if (hostId && from !== hostId) return;          // only the host we joined speaks for the world
@@ -253,6 +255,7 @@ export function createGuest(opts) {
       else if (m.t === 'me' && m.ep === ep) { applyMe(m.v, m.d, false); asked.delete('kme'); }
       else if (m.t === 'res') { const a = acts.get(m.id); if (a) { acts.delete(m.id); a.resolve(m.r && typeof m.r === 'object' ? m.r : { ok: false, reason: 'bad' }); } }
       else if (m.t === 'toast') { if (typeof m.key === 'string' && /^[a-zA-Z0-9._]{1,48}$/.test(m.key)) emit('toast', { key: m.key, vars: m.vars && typeof m.vars === 'object' ? m.vars : undefined }); }
+      else if (m.t === 'note') { const k = str(m.k, 12), s = int(m.s, -1, 600, null); if (k && s != null) emit('notice', { kind: k, left: s }); }
       else if (m.t === 'ping') emit('ping', { by: str(m.by, 24), q: int(m.q, -1e6, 1e6, 0), r: int(m.r, -1e6, 1e6, 0) });
       else if (m.t === 'bye') leaveWith('hostLeft');
       else if (m.t === 'kick') leaveWith('kick');
@@ -302,7 +305,7 @@ export function createGuest(opts) {
 
   return {
     get status() { return status; }, get reason() { return reason; }, get pid() { return pid; }, get state() { return state; }, get mine() { return mine; },
-    get hostId() { return hostId; }, get ep() { return ep; }, stats,
+    get hostId() { return hostId; }, get ep() { return ep; }, get key() { return key; }, stats,
     /** Chunk consistency: chunks that are known stale (tests). */
     staleChunks() { const o = []; if (stale) for (let k = 0; k < stale.length; k++) if (stale[k]) o.push(k); return o; },
     /** The picture offset of the own body while a small correction eases in (added to the drawn position). */

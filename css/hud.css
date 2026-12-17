@@ -138,3 +138,6 @@ html.reduced .lvl-cue.pop { animation: none; }
 .net-panel li { padding: 1px 0 1px 6px; overflow-wrap: anywhere; }
 .net-panel .net-head, .net-panel .net-sub { margin: 2px 0; }
 .net-panel .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.net-where { margin: 2px 0; }
+.net-notice { position: fixed; top: calc(var(--sat, 0px) + 56px); left: 50%; transform: translateX(-50%); z-index: 30; pointer-events: none; padding: 8px 16px; border-radius: 10px; background: rgba(20, 24, 36, .92); color: #ffd75e; font-weight: 700; font-size: 18px; box-shadow: 0 2px 10px rgba(0, 0, 0, .4); font-variant-numeric: tabular-nums; }
+.net-notice[hidden] { display: none; }

@@ -16,9 +16,11 @@ const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString('fi-FI', { maximum
 const fmtPct = (b) => (Math.round(b * 10000) / 100).toLocaleString('fi-FI', { maximumFractionDigits: 2 });
 const matName = (id) => t('mat.' + MATERIALS[id].id);
 
+/** ctx: { state, actions: { close, save }, econ? } (econ: a multiplayer guest's port, js/net/econPort.js: a donation is asked from the host). */
 export function openMuseum(root, ctx) {
-  const state = ctx.state;
-  Mu.payGrants(state);                      // a hand-edited save with enough donations but no payment gets its grants once
+  const state = ctx.state, econ = ctx.econ || null;
+  let waiting = false;
+  if (!econ) Mu.payGrants(state);           // a hand-edited save with enough donations but no payment gets its grants once (a guest's museum is the host's)
   let msg = '', focusAfter = false, firstRender = true;
   const wrap = el('div', 'shp mus'), box = el('div', 'shp-box'), msgEl = el('div', 'shp-msg');
   msgEl.setAttribute('aria-live', 'polite'); msgEl.setAttribute('role', 'status');
@@ -26,10 +28,18 @@ export function openMuseum(root, ctx) {
   wrap.appendChild(box); root.appendChild(wrap);
 
   function donateClick(id) {
-    const r = Mu.donate(state, id);
-    if (!r.ok) { msg = t(r.reason === 'done' ? 'shop.museum.done' : 'shop.museum.few'); render(); return; }
+    if (econ) {                             // a guest: the host donates from the guest's backpack (the team's museum); the buttons wait for the answer
+      if (waiting) return;
+      waiting = true; for (const b of box.querySelectorAll('button')) if (!b.classList.contains('alt')) b.disabled = true;
+      econ.donate(id).then((r) => { waiting = false; if (wrap.isConnected) donated(id, r); }, () => { waiting = false; });
+      return;
+    }
+    donated(id, Mu.donate(state, id));
+  }
+  function donated(id, r) {
+    if (!r || !r.ok) { msg = t(r && r.reason === 'done' ? 'shop.museum.done' : r && r.reason === 'notThere' ? 'net.notThere' : 'shop.museum.few'); render(); return; }
     msg = t('shop.museum.given', { name: matName(id), p: fmtPct(Mu.museumBonus(state)) });
-    for (const g of r.grants) { msg += ' ' + t('shop.museum.grantMsg', { n: fmt(g.amount) }); bus.emit('toast', { key: 'shop.museum.grant', vars: { n: fmt(g.amount) } }); }
+    for (const g of Array.isArray(r.grants) ? r.grants : []) { msg += ' ' + t('shop.museum.grantMsg', { n: fmt(g.amount) }); bus.emit('toast', { key: 'shop.museum.grant', vars: { n: fmt(g.amount) } }); }
     if (ctx.actions && ctx.actions.save) ctx.actions.save();
     focusAfter = true; render();
   }
