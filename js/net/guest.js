@@ -34,14 +34,19 @@ export const SNAP_CELLS = 1.5;      // prediction error over this snaps; under i
 export const EASE_TICKS = 6;        // 100 ms
 export const INTERP_TICKS = 6;      // others are drawn 100 ms behind the newest frame
 const ASK_AGAIN_MS = 400;           // a chunk / key asked for is asked again after this long without an answer
+const PAGE_WAIT_MS = 5000;          // a paged welcome whose next page has not come in this long is given up (hello again: the host re-sends it)
+const MISS_FRAMES = 8;              // frames in a row without our own body (the host dropped us and the kick got lost): re-join
+const REJOIN_MAX_MS = 20000;        // a re-join that has not got a world back in this long ends as 'timeout'
 const BAD_KEYS = new Set(['player', 'backpack', 'settings', 'scene', 'stats', '__proto__', 'constructor', 'prototype']);
 
 /**
  * opts: transport, name, key (this browser's stable guest key, shared/mpWorld.js guestKeyFrom: the host gives a returning key its backpack and tools back;
  * default a fresh random key = a new player), settings (the guest's own device settings, kept local), now() (ms), versions (tests), build(args) -> Promise<mine>
  * (default createMine), onEvent(type, data): 'ready' (first world), 'reset' (a new mine / level: swap the renderer), 'refused' { reason, field },
- * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' }, 'toast' { key, vars }, 'ping' { by, q, r }, 'notice' { kind, left } (a host-only flow's countdown; left -1 = cancelled),
- * 'auth' (the host asked for the password; the key is being derived).
+ * 'left' { reason: 'hostLeft' | 'timeout' | 'kick' | 'replaced' }, 'toast' { key, vars }, 'ping' { by, q, r }, 'notice' { kind, left } (a host-only flow's countdown; left -1 = cancelled),
+ * 'auth' (the host asked for the password; the key is being derived), 'rejoin' (the host dropped us, e.g. after a hidden tab went quiet: we say hello
+ * again and get the world back with a 'reset'; pending actions answer { ok: false, reason: 'timeout' } = unsure).
+ * A hidden tab gets no animation frames: call pulse() from a timer meanwhile (it keeps the link alive and answers the host).
  * password: the world's password when the host has set one (the host's 'auth' challenge is answered with HMAC(K, nonce ‖ key), K = PBKDF2 of it;
  * no password -> 'refused' { reason: 'needPassword' }). deriveKey(password, salt, it): tests can pass a cheaper stand-in.
  */
@@ -59,17 +64,44 @@ export function createGuest(opts) {
   const send = (m) => { try { if (hostId) tr.send(hostId, m); } catch (e) { console.error(e); } };
   const derive = opts.deriveKey || deriveKey;
   let authMsg = null, authBusy = false, keyCache = null;   // the hello carrying our proof (re-sent like hello); the derived K by salt
+  let rejoining = false, rejoinAt = 0, missN = 0, pend = null, inBuild = false;   // re-joining after the host dropped us; frames without our body; a paged welcome being collected
 
   // ---- world (re)build from a welcome
-  async function onWelcome(from, w) {
+  function onWelcome(from, w) {
     if (!w.args || typeof w.args !== 'object' || typeof w.pid !== 'string' || !Number.isInteger(w.ep)) { stats.bad++; return; }
-    if (w.ep === buildingEp || (status === 'ready' && w.ep <= ep)) return;   // the same world again (a re-sent welcome) or an older one
-    const my = ++building; buildingEp = w.ep;
+    if (w.ep === buildingEp || (status === 'ready' && !rejoining && w.ep <= ep)) return;   // the same world again (a re-sent welcome) or an older one
+    const n = int(w.dp, 2, 100000, 0);
+    if (n) {                                         // a big world: the terrain follows in n pages
+      if (pend && pend.ep === w.ep && now() - pend.at < PAGE_WAIT_MS) return;   // already collecting this one
+      hostId = from; pend = { ep: w.ep, w, n, pages: new Map(), at: now() };
+      if (!state) status = 'joining';
+      return;
+    }
+    pend = null;
+    buildWorld(from, w);
+  }
+  function onPage(from, m) {
+    if (!pend || m.ep !== pend.ep || from !== hostId) return;
+    const i = int(m.i, 0, pend.n - 1, null);
+    if (i == null || m.n !== pend.n || !m.c || typeof m.c !== 'object' || Array.isArray(m.c)) { stats.bad++; return; }
+    if (pend.pages.has(i)) return;
+    pend.pages.set(i, m.c); pend.at = now();
+    if (pend.pages.size < pend.n) return;
+    const w = pend.w, chunks = {};
+    for (const c of pend.pages.values()) for (const [k, v] of Object.entries(c)) if (/^\d{1,7}$/.test(k) && typeof v === 'string') chunks[k] = v;
+    pend = null;
+    buildWorld(from, { ...w, delta: { ...(w.delta && typeof w.delta === 'object' ? w.delta : {}), chunks } });
+  }
+  async function buildWorld(from, w) {
+    const my = ++building; buildingEp = w.ep; inBuild = true;
+    try { await buildWorld2(from, w, my); } finally { if (my === building) inBuild = false; }
+  }
+  async function buildWorld2(from, w, my) {
     hostId = from; pid = w.pid.slice(0, 24);
     const first = !state;
     status = first ? 'joining' : status;
     let m;
-    try { m = await build(w.args); } catch (e) { console.error(e); stats.bad++; return; }
+    try { m = await build(w.args); } catch (e) { console.error(e); stats.bad++; if (my === building) { buildingEp = -1; if (first) status = 'connecting'; } return; }   // the next hello gets it again
     if (my !== building) return;                     // a newer welcome arrived meanwhile
     try { applyDelta(m, w.delta && typeof w.delta === 'object' ? w.delta : null); } catch (e) { console.error(e); }
     const st = { settings: opts.settings || (state && state.settings) || {}, stats: { playMs: 0 }, scene: 'mine', player: { hotbar: [], sel: 0 }, backpack: { items: {} } };
@@ -95,8 +127,8 @@ export function createGuest(opts) {
     applyRoster();
     seqIn = Math.max(seqIn, int(w.acked, 0, 2 ** 31, 0)); acked = seqIn; pending = []; hist = []; ease = null; predicting = true;
     lastFrame = int(w.seq, 0, 2 ** 31, 0); hostTick = tickEst = int(w.tick, 0, 2 ** 31, 0);
-    heard = now();
-    status = 'ready';
+    heard = now(); missN = 0; authMsg = null;
+    status = 'ready'; rejoining = false;
     emit(first ? 'ready' : 'reset', { mine, state });
   }
   function bodyFields(s) {
@@ -174,7 +206,7 @@ export function createGuest(opts) {
     b.push({ t, s }); if (b.length > 20) b.shift();
   }
   function onFrame(f) {
-    if (f.ep !== ep) { if (Number.isInteger(f.ep) && f.ep > ep && f.ep !== buildingEp && ask('hello')) { want.delete('hello'); send(hello()); } return; }
+    if (f.ep !== ep) { if (Number.isInteger(f.ep) && f.ep > ep && f.ep !== buildingEp && !(pend && pend.ep === f.ep) && ask('hello')) { want.delete('hello'); send(hello()); } return; }
     stats.frames++;
     const seqF = int(f.seq, 0, 2 ** 31, 0);
     if (Array.isArray(f.c)) for (const e of f.c.slice(0, 2000)) applyCells(e);
@@ -197,6 +229,7 @@ export function createGuest(opts) {
     if (Array.isArray(f.ch)) { try { restoreCharges(mine, f.ch); } catch (e) { stats.bad++; } }
     const snaps = Array.isArray(f.p) ? f.p.slice(0, 8).map((a) => unpackBody(a, mine.w, mine.h)).filter(Boolean) : [];
     const ids = new Set(snaps.map((s) => s.id));
+    if (ids.has(pid)) missN = 0; else if (++missN >= MISS_FRAMES) startRejoin();   // the host no longer has us (it dropped us and its kick got lost)
     for (const b of [...mine.players]) if (b.id !== pid && !ids.has(b.id)) { removePlayer(mine, b.id); interp.delete(b.id); }
     for (const s of snaps) {
       if (s.id === pid) { const a = int(f.a && f.a[pid], 0, 2 ** 31, 0); acked = Math.max(acked, a); reconcile(s, a); continue; }
@@ -246,10 +279,28 @@ export function createGuest(opts) {
   }
 
   // ---- messages
-  const hello = () => authMsg || { t: 'hello', v: versions, name, key };
-  function refuse(r, extra = {}) { if (status !== 'connecting') return; status = 'refused'; reason = r; emit('refused', { reason: r, ...extra }); }
+  const hello = () => authMsg || { t: 'hello', v: versions, name, key, ep: rejoining ? 0 : ep };   // ep: the world we have (0 = none: send it)
+  function refuse(r, extra = {}) {
+    if (rejoining && status === 'ready') { leaveWith(r === 'kicked' ? 'kick' : 'timeout'); return; }   // the way back in is closed (kicked, full, password changed ...)
+    if (status !== 'connecting') return;
+    status = 'refused'; reason = r; emit('refused', { reason: r, ...extra });
+  }
+  const asking = () => status === 'connecting' || (rejoining && status === 'ready');   // saying hello (joining, or re-joining)
+  function startRejoin() {
+    if (status !== 'ready' || rejoining) return;
+    rejoining = true; rejoinAt = now(); buildingEp = -1; authMsg = null; helloAt = -1e9; missN = 0;
+    for (const a of acts.values()) a.resolve({ ok: false, reason: 'timeout' });   // the host may or may not have run them: unsure, the sync shows what happened
+    acts.clear();
+    emit('rejoin', {});
+  }
+  /** (Re)send hello once a second while joining or re-joining (not while the key is derived or a paged welcome is coming in). */
+  function helloTick(t) {
+    if (authBusy || inBuild || (pend && t - pend.at < PAGE_WAIT_MS) || t - helloAt < 1000) return;
+    if (pend) { pend = null; if (!state && status === 'joining') status = 'connecting'; }   // its pages stopped coming: ask again
+    helloAt = t; try { tr.send(hostId || '*', hello()); } catch (e) { console.error(e); }
+  }
   async function onAuth(from, m) {
-    if (status !== 'connecting' || authBusy) return;
+    if (!asking() || authBusy) return;
     const pub = cleanLock(m, false);
     if (!pub || typeof m.n !== 'string' || m.n.length !== 22) { refuse('badAuth'); return; }   // a challenge we would not answer (too few / too many iterations, junk)
     if (!opts.password) { refuse('needPassword'); return; }
@@ -259,8 +310,8 @@ export function createGuest(opts) {
     try {
       const ck = pub.salt + ':' + pub.it;
       if (!keyCache || keyCache.ck !== ck) keyCache = { ck, k: await derive(opts.password, pub.salt, pub.it) };
-      if (status !== 'connecting') return;
-      authMsg = { t: 'hello', v: versions, name, key, n: m.n, proof: await makeProof(keyCache.k, m.n, key) };
+      if (!asking()) return;
+      authMsg = { t: 'hello', v: versions, name, key, ep: 0, n: m.n, proof: await makeProof(keyCache.k, m.n, key) };
       helloAt = now(); send(authMsg);
     } catch (e) { console.error(e); refuse('badAuth'); }
     finally { authBusy = false; }
@@ -270,7 +321,12 @@ export function createGuest(opts) {
     if (hostId && from !== hostId) return;          // only the host we joined speaks for the world
     try {
       if (m.t === 'welcome') { if (status === 'left' || status === 'refused') return; onWelcome(from, m); return; }
-      if (m.t === 'refuse') { refuse(str(m.reason, 16) || 'closed', { field: str(m.field, 8), max: int(m.max, 2, 4, null) }); return; }
+      if (m.t === 'wd') { if (status === 'left' || status === 'refused') return; onPage(from, m); return; }
+      if (m.t === 'refuse') {
+        const r = str(m.reason, 16) || 'closed';
+        if (r === 'rejoin') { startRejoin(); return; }   // the host does not know us any more: hello again
+        refuse(r, { field: str(m.field, 8), max: int(m.max, 2, 4, null) }); return;
+      }
       if (m.t === 'auth') { onAuth(from, m); return; }
       if (!hostId || status !== 'ready') return;
       heard = now();
@@ -283,18 +339,24 @@ export function createGuest(opts) {
       else if (m.t === 'note') { const k = str(m.k, 12), s = int(m.s, -1, 600, null); if (k && s != null) emit('notice', { kind: k, left: s }); }
       else if (m.t === 'ping') emit('ping', { by: str(m.by, 24), q: int(m.q, -1e6, 1e6, 0), r: int(m.r, -1e6, 1e6, 0) });
       else if (m.t === 'bye') leaveWith('hostLeft');
-      else if (m.t === 'kick') leaveWith('kick');
+      else if (m.t === 'kick') { const r = str(m.reason, 16); if (r === 'timeout') startRejoin(); else leaveWith(r === 'replaced' ? 'replaced' : 'kick'); }
     } catch (e) { stats.bad++; console.error(e); }
   }));
   offs.push(tr.onPeer((peer, what) => { if (what === 'leave' && peer === hostId && status === 'ready') leaveWith('hostLeft'); }));
   function leaveWith(r) {
     if (status === 'left') return;
-    status = 'left'; reason = r;
+    status = 'left'; reason = r; rejoining = false; pend = null;
     for (const a of acts.values()) a.resolve({ ok: false, reason: 'left' });
     acts.clear();
     emit('left', { reason: r });
   }
 
+  function tickActs(t) {
+    for (const [id, a] of acts) {
+      if (t - a.first > 5000) { acts.delete(id); a.resolve({ ok: false, reason: 'timeout' }); }   // unsure: the host may have run it (the sync will show)
+      else if (t - a.at > 500) { a.at = t; send(a.msg); }
+    }
+  }
   function sendInputs(force) {
     pending = pending.filter((e) => e.s > acked);
     for (let k = 0; k < stale.length; k++) if (stale[k]) ask('c' + k);
@@ -330,7 +392,7 @@ export function createGuest(opts) {
 
   return {
     get status() { return status; }, get reason() { return reason; }, get pid() { return pid; }, get state() { return state; }, get mine() { return mine; },
-    get hostId() { return hostId; }, get ep() { return ep; }, get key() { return key; }, stats,
+    get hostId() { return hostId; }, get ep() { return ep; }, get key() { return key; }, get rejoining() { return rejoining; }, stats,
     /** Chunk consistency: chunks that are known stale (tests). */
     staleChunks() { const o = []; if (stale) for (let k = 0; k < stale.length; k++) if (stale[k]) o.push(k); return o; },
     /** The picture offset of the own body while a small correction eases in (added to the drawn position). */
@@ -341,12 +403,10 @@ export function createGuest(opts) {
      */
     step(input, dt = 1 / 60) {
       const t = now();
-      if (status === 'connecting') {
-        if (!authBusy && t - helloAt >= 1000) { helloAt = t; try { tr.send(hostId || '*', hello()); } catch (e) { console.error(e); } }
-        return;
-      }
+      if (status === 'connecting' || (status === 'joining' && pend)) { helloTick(t); return; }
       if (status !== 'ready') return;
-      if (t - heard > HOST_TIMEOUT_MS) { leaveWith('timeout'); return; }
+      if (t - heard > HOST_TIMEOUT_MS || (rejoining && t - rejoinAt > REJOIN_MAX_MS)) { leaveWith('timeout'); return; }
+      if (rejoining) helloTick(t);
       steps++; tickEst++;
       state.stats.playMs += dt * 1000;
       const me = mine.player;
@@ -366,14 +426,23 @@ export function createGuest(opts) {
       localTool(inp, dt);
       interpolate();
       if (steps % FRAME_EVERY === 0) sendInputs(false);
-      for (const [id, a] of acts) {
-        if (t - a.first > 5000) { acts.delete(id); a.resolve({ ok: false, reason: 'timeout' }); }
-        else if (t - a.at > 500) { a.at = t; send(a.msg); }
-      }
+      tickActs(t);
+    },
+    /**
+     * Keep-alive for a hidden tab (no animation frames, so no step()): call about once a second. Says hello while joining, otherwise sends an empty
+     * input message (the host counts it as the guest being there, and it carries what we are behind on), re-sends unanswered actions, notices a host gone quiet.
+     */
+    pulse() {
+      const t = now();
+      if (status === 'connecting' || (status === 'joining' && pend)) { helloTick(t); return; }
+      if (status !== 'ready') return;
+      if (t - heard > HOST_TIMEOUT_MS || (rejoining && t - rejoinAt > REJOIN_MAX_MS)) { leaveWith('timeout'); return; }
+      if (rejoining) helloTick(t); else sendInputs(true);
+      tickActs(t);
     },
     /** Ask the host for an action (see js/net/actions.js). Resolves with the host's result; re-sent until answered (the host never runs one twice). */
     act(a, p = {}) {
-      if (status !== 'ready') return Promise.resolve({ ok: false, reason: 'notReady' });
+      if (status !== 'ready' || rejoining) return Promise.resolve({ ok: false, reason: 'notReady' });   // (re-joining: the host does not know us right now)
       const id = ++actId, msg = { t: 'act', id, a, p }, t = now();
       return new Promise((resolve) => { acts.set(id, { msg, at: t, first: t, resolve }); send(msg); });
     },

@@ -15,11 +15,15 @@
 // Every reassembled message goes through decodeMessage (size cap, JSON object with a short string t); the host and guest validate the rest.
 import { encodeMessage, decodeMessage, MAX_MSG_BYTES } from './transport.js';
 import { peerIdOf, guestPeerId } from './gameCode.js';
+import { MAX_PLAYERS } from './protocol.js';
 
 export const CHUNK_ASCII = 16000;    // characters per chunk when the text is plain ASCII (= bytes)
 export const CHUNK_ANY = 5000;       // otherwise: at most 3 bytes per UTF-16 unit -> under 16 KB
 export const STUN = Object.freeze([{ urls: 'stun:stun.l.google.com:19302' }]);
-export const MAX_CONNS = 8;          // open data connections a host keeps (the game itself admits 2-4 players; the rest are refused by host.js)
+export const MAX_CONNS = MAX_PLAYERS + 2;   // data connections a host keeps, OPENING ones included (the game admits up to 3 guests; 2 spare for a re-join or a
+                                     // refusal to get through). host.js disconnects a peer that has not joined within JOIN_DEADLINE_MS, so a slot never stays taken.
+/** Per connection, what a host takes in from a guest (frames of any kind, pings and chunks included; and characters): over it frames are dropped unread. */
+export const IN_RATE = Object.freeze({ framesPerS: 90, framesBurst: 180, charsPerS: 192 * 1024, charsBurst: 512 * 1024, dropKick: 2000 });
 /** Why the transport failed or stopped (shown as t('net.rtc.err.' + reason)). */
 export const RTC_ERRORS = Object.freeze(['signaling', 'notFound', 'codeTaken', 'ice', 'browser', 'lost', 'invalid', 'closed']);
 
@@ -109,12 +113,16 @@ function listeners() {
  *   maxIn        the largest message accepted from a peer (host: guest messages are small; guest: the welcome can be MBs)
  *   onStatus(status, reason)  'connecting' | 'open' | 'reconnecting' | 'error' | 'closed'
  *   timing       { connectMs 15000, graceMs 6000, retryMs 1500, retries 3, pingMs 2000, signalRetryMs 3000 } (tests shorten them)
+ *   maxConns     host: connections kept at once, opening ones included (default MAX_CONNS)
+ *   inRate       host: the per-connection intake limit (default IN_RATE; frames over it are dropped before they are parsed or reassembled, and a
+ *                connection that keeps flooding is closed)
  *   now()        ms clock
  */
 export function createRtcTransport(opts) {
   const Peer = opts.Peer, role = opts.role === 'host' ? 'host' : 'guest', now = opts.now || (() => Date.now());
   const T = { connectMs: 15000, graceMs: 6000, retryMs: 1500, retries: 3, pingMs: 2000, signalRetryMs: 3000, ...(opts.timing || {}) };
-  const maxIn = opts.maxIn || MAX_MSG_BYTES;
+  const maxIn = opts.maxIn || MAX_MSG_BYTES, maxConns = opts.maxConns || MAX_CONNS, R = { ...IN_RATE, ...(opts.inRate || {}) };
+  const opening = new Set();    // host: connections offered but not open yet (they count against maxConns)
   const hostPeer = peerIdOf(opts.code);
   const L = listeners();
   const links = new Map();      // remote peer id -> { conn, re, rtt, gone (leave timer) }
@@ -145,12 +153,13 @@ export function createRtcTransport(opts) {
       const old = ln.conn; ln.conn = conn; cancel(ln.gone); ln.gone = null;
       try { if (old !== conn) old.close(); } catch (e) { /* gone */ }
     } else if (!ln) {
-      ln = { conn, re: createReassembler({ maxChars: maxIn, now }), rtt: null, gone: null };
+      ln = { conn, re: createReassembler({ maxChars: maxIn, now }), rtt: null, gone: null, f: R.framesBurst, c: R.charsBurst, t: now(), dropped: 0 };
       links.set(id, ln);
       L.firePeer(id, 'join');
     }
     conn.on('data', (d) => {
       if (!open || ln.conn !== conn || typeof d !== 'string' || !d.length) return;
+      if (role === 'host' && !metered(ln, d.length)) { if (ln.dropped > R.dropKick) drop(id); return; }   // a flood: dropped unread (pings too)
       const k = d[0];
       if (k === 'p') { raw(conn, 'q' + d.slice(1, 24)); return; }
       if (k === 'q') { const t = Number(d.slice(1)); if (Number.isFinite(t)) { const r = now() - t; if (r >= 0 && r < 60000) ln.rtt = ln.rtt == null ? r : Math.round(ln.rtt * 0.7 + r * 0.3); } return; }
@@ -162,6 +171,14 @@ export function createRtcTransport(opts) {
     conn.on('close', () => onClose(id, conn));
     raw(conn, 'p' + now());                       // a first latency sample at once
     conn.on('error', (e) => { if (e && e.type) console.warn('rtc: connection', id, e.type); });
+  }
+  /** Host: take one frame of n characters from a guest's budget (token buckets refilled over time). false = over the limit. */
+  function metered(ln, n) {
+    const t = now(), dt = Math.max(0, (t - ln.t) / 1000); ln.t = t;
+    ln.f = Math.min(R.framesBurst, ln.f + dt * R.framesPerS); ln.c = Math.min(R.charsBurst, ln.c + dt * R.charsPerS);
+    if (ln.f < 1 || ln.c < n) { ln.dropped++; ln.dropAt = t; return false; }
+    if (ln.dropped && t - ln.dropAt > 10000) ln.dropped = 0;   // a burst long ago is forgiven: only a flood that keeps on closes the connection
+    ln.f -= 1; ln.c -= n; return true;
   }
   function drop(id) {                             // the peer is gone for good
     const ln = links.get(id);
@@ -178,8 +195,13 @@ export function createRtcTransport(opts) {
     peer.on('open', () => { everOpen = true; setStatus('open'); readyRes(); });
     peer.on('connection', (conn) => {
       if (!open) { try { conn.close(); } catch (e) { /* gone */ } return; }
-      if (links.size >= MAX_CONNS && !links.has(conn.peer)) { try { conn.close(); } catch (e) { /* gone */ } return; }
-      if (conn.open) attach(conn); else conn.on('open', () => { if (open) attach(conn); else conn.close(); });
+      if (links.size + opening.size >= maxConns && !links.has(conn.peer)) { try { conn.close(); } catch (e) { /* gone */ } return; }
+      if (conn.open) { attach(conn); return; }
+      opening.add(conn);                          // a slot is held while it opens, for connectMs at most
+      const h = later(() => { if (opening.delete(conn)) { try { conn.close(); } catch (e) { /* gone */ } } }, T.connectMs);
+      const settle = () => { opening.delete(conn); cancel(h); };
+      conn.on('open', () => { settle(); if (open) attach(conn); else conn.close(); });
+      conn.on('close', settle);
     });
     peer.on('disconnected', () => {               // the signalling server went away: the open games go on (data is peer to peer); new guests cannot find us until it is back
       if (!open || !everOpen) return;
@@ -265,6 +287,8 @@ export function createRtcTransport(opts) {
     timers.clear();
     for (const ln of links.values()) { cancel(ln.gone); try { ln.conn.close(); } catch (e) { /* gone */ } }
     links.clear();
+    for (const c of opening) { try { c.close(); } catch (e) { /* gone */ } }
+    opening.clear();
     try { if (peer && !peer.destroyed) peer.destroy(); } catch (e) { /* gone */ }
   }
 
@@ -289,6 +313,10 @@ export function createRtcTransport(opts) {
     /** Round-trip time to a peer in ms (smoothed), or null. Guest: rtt() is the host's. */
     rtt(id = hostPeer) { const ln = links.get(id); return ln ? ln.rtt : null; },
     peers() { return [...links.keys()]; },
+    /** Host: connections held right now (open + opening), for tests and the panel. */
+    get conns() { return links.size + opening.size; },
+    /** 'open' | 'grace' (the channel closed: the peer may still reconnect) | null (unknown). */
+    linkState(id) { const ln = links.get(String(id)); return !ln ? null : ln.gone ? 'grace' : 'open'; },
     /** Drop one peer's connection (the host's kick, after the kick message went out). */
     disconnect(id) { if (links.has(id)) later(() => drop(id), 300); },
     close() { if (!open) return; setStatus('closed'); shutdown(); },

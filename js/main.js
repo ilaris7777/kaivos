@@ -54,17 +54,25 @@ import './map/model/mapgen2.js';                       // registers map code 3 (
 import './map/model/islandgen.js';                     // registers map code 2 (Saaristo v2) with the map API
 import { createTuningPanel, loadTuning } from './shared/dev/panel.js';
 import { announcePerks } from './shop/model/perkToast.js';
-import { createHost } from './net/host.js';
-import { createGuest } from './net/guest.js';
-import { createBroadcastTransport, createMuxTransport } from './net/transport.js';
-import { createOnlineHost, connectByCode } from './net/online.js';
-import { makeLock } from './net/crypto.js';
-import { normalizeCode } from './net/gameCode.js';
-import { createNetPanel } from './net/ui/netPanel.js';
 import { HOST_ID } from './shared/party.js';
 import { enableCashLog, cashLog } from './shared/cashLog.js';
 import { MP_KIND, guestKeyFrom, cleanLobby } from './shared/mpWorld.js';
-import { remoteEconomy } from './net/econPort.js';
+// The multiplayer modules (js/net: host, guest, transports, the panel) are loaded only when a session starts (startHost / bootGuest): single player
+// never parses them. (shared/mpWorld.js and the start menu still use the small pure helpers net/gameCode.js and net/crypto.js for the save and the join form.)
+let netMods = null, netLoading = null;
+function loadNet() {
+  if (netMods) return Promise.resolve(netMods);
+  if (!netLoading) {
+    netLoading = Promise.all([import('./net/host.js'), import('./net/guest.js'), import('./net/transport.js'), import('./net/online.js'), import('./net/crypto.js'),
+      import('./net/gameCode.js'), import('./net/ui/netPanel.js'), import('./net/econPort.js')])
+      .then(([host, guest, transport, online, crypto, code, panel, econ]) => (netMods = {
+        createHost: host.createHost, createGuest: guest.createGuest, createBroadcastTransport: transport.createBroadcastTransport, createMuxTransport: transport.createMuxTransport,
+        createOnlineHost: online.createOnlineHost, connectByCode: online.connectByCode, makeLock: crypto.makeLock, normalizeCode: code.normalizeCode,
+        createNetPanel: panel.createNetPanel, remoteEconomy: econ.remoteEconomy }))
+      .finally(() => { netLoading = null; });
+  }
+  return netLoading;
+}
 
 const STEP = 1 / 60, MAX_FRAME = 0.1, AUTOSAVE_MS = 60000, MP_AUTOSAVE_MS = 30000;   // a multiplayer world saves every 30 s (and when the host leaves)
 const COUNTDOWN_S = 10;      // host-only flows (Uusi kaivos, a level, a deeper mine) wait this long while guests are in, so everyone sees it coming
@@ -254,7 +262,7 @@ function guestShopActions() {
     close() { if (overlay && overlay.kind === 'shop') closeOverlay(); },
   };
 }
-const guestEcon = () => (isGuest() ? (net.econ || (net.econ = remoteEconomy(net.client))) : null);
+const guestEcon = () => (isGuest() ? (net.econ || (net.econ = netMods.remoteEconomy(net.client))) : null);
 function openShopOverlay() {
   openOverlay('shop', (done) => {
     const actions = isGuest() ? guestShopActions() : shopActions();
@@ -453,7 +461,7 @@ function openHoardUi(q, r) {
     onStart: (alloc) => {                                                 // "Aloita": the sentinel holds the slot until the level is built, so no second loadout opens meanwhile
       hoardUi = HOARD_STARTING;
       const done = () => { if (hoardUi === HOARD_STARTING) hoardUi = null; };
-      enterLevel('hoard', q, r, { alloc }).then((ok) => { done(); if (!ok) toast('mine.hoard.fail'); }, (e) => { done(); console.warn('hoard: enter failed', e); toast('mine.hoard.fail'); });
+      hostFlow('level', () => enterLevel('hoard', q, r, { alloc })).then((ok) => { done(); if (!ok) toast('mine.hoard.fail'); }, (e) => { done(); console.warn('hoard: enter failed', e); toast('mine.hoard.fail'); });   // guests get the countdown first
     } });
   return true;
 }
@@ -630,6 +638,8 @@ function startHost() {
   if (net) return net.role === 'host';
   if (!state || !mine || isLevelMine(mine)) return false;
   if (!isMpWorld()) { hostFromCopy().catch((e) => console.error(e)); return true; }   // a single-player game never turns into a multiplayer world: the world is a copy of it
+  if (!netMods) { loadNet().then(() => { if (!net) startHost(); }, (e) => { console.error(e); toast('net.loadFail'); }); return true; }   // the net modules first (once)
+  const { createHost, createMuxTransport, createBroadcastTransport, createOnlineHost, createNetPanel, makeLock } = netMods;
   if (!world.lobby) world.lobby = cleanLobby(null);
   const lobby = world.lobby, mux = createMuxTransport('host');
   const bc = createBroadcastTransport(MP_CHANNEL);
@@ -638,6 +648,7 @@ function startHost() {
   const host = createHost({ transport: mux, getState: () => state, getMine: () => mine, name: 'Isäntä', party: world.party, lock: lobby.lock, maxPlayers: lobby.max,
     onEvent: (type, d) => {
       if (type === 'join') toast(d.back ? 'net.rejoined' : 'net.joined', { name: d.name });
+      else if (type === 'leave' && d.reason === 'replaced') return;   // the same player came back on a new connection: the join toast says it
       else if (type === 'leave') { toast('net.left', { name: d.name }); save(); }   // the guest's slice is in the world: saved now
       else if (type === 'ping') toast('net.ping', { name: d.name, q: d.q, r: d.r });
       else if (type === 'countdown') showNotice(d.kind, d.left, true);
@@ -687,7 +698,7 @@ async function hostFromCopy() {
   startHost();
   save();
 }
-const REASON_KEY = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', money: 'shop.goods.noMoney' };
+const REASON_KEY = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', money: 'shop.goods.noMoney', timeout: 'net.actUnsure' };
 /** A guest's E: the shop sells the backpack's minerals, the chest stores, a beacon takes home, the elevator is called; levels and the map are the host's. */
 async function guestInteract() {
   const c = net.client, n = nearWhat();
@@ -751,6 +762,9 @@ async function bootGuest(join = null) {
   const dev = saver ? await readDeviceSettings(saver.storage).catch(() => null) : null;
   const settings = { ...newGame(1).settings, reducedMotion: prefersReducedMotion(), ...(dev || {}) };
   document.documentElement.classList.toggle('reduced', settings.reducedMotion === true);
+  let mods;
+  try { mods = await loadNet(); } catch (e) { console.error(e); leaving = true; guestFail(t('net.loadFail'), null); return; }
+  const { createGuest, createBroadcastTransport, connectByCode, createNetPanel, normalizeCode } = mods;
   const code = join && normalizeCode(join.code);
   $('loading-text').textContent = code ? t('net.join.connecting', { code }) : t('net.connecting'); loading.hidden = false;
   const q = new URLSearchParams(location.search), ls = localStore();
@@ -776,6 +790,7 @@ async function bootGuest(join = null) {
     else if (type === 'toast') bus.emit('toast', d);
     else if (type === 'ping') toast('net.ping', { name: d.by, q: d.q, r: d.r });
     else if (type === 'notice') showNotice(d.kind, d.left, false);
+    else if (type === 'rejoin') toast('net.rejoining');
   } });
   const offLeave = tr.onPeer((p, what) => { if (what === 'leave' && client.status !== 'ready') bad(new Error(t('net.rtc.err.' + (tr.reason || 'lost')))); });   // the link died while joining
   const poll = setInterval(() => { client.step(null, STEP); if (client.status === 'joining') $('loading-text').textContent = t('net.joining'); }, 100);
@@ -796,6 +811,7 @@ async function bootGuest(join = null) {
     link: () => (code ? { status: tr.status === 'reconnecting' ? 'reconnecting' : 'open', rtt: tr.rtt() } : { status: 'local', rtt: null }) });
   window.addEventListener('resize', () => renderer && renderer.resize());
   window.addEventListener('pagehide', () => { if (isGuest()) net.client.leave(); });
+  setInterval(() => { if (document.hidden && isGuest() && !leaving) net.client.pulse(); }, 1000);   // a hidden tab gets no animation frames: this keeps the link alive (else the host drops us after 20 s)
   loading.hidden = true;
   syncMode();
   requestAnimationFrame(frame);
@@ -955,7 +971,7 @@ async function boot() {
       const ev = activeEvents(state)[i]; if (!ev) return false;
       if (state.scene !== 'map') showMap();
       state.map.pos = { q: ev.q, r: ev.r };
-      return enterLevel('event', ev.q, ev.r);
+      return hostFlow('level', () => enterLevel('event', ev.q, ev.r));
     },
     async debugOpenHoard(alloc = null) {        // debug / smoke tests: stand on the guaranteed mineral cache (no steps spent); with alloc go straight in, else open "Täytä kätkö"
       const g = guaranteedHoard(state); if (!g) return false;
@@ -963,7 +979,7 @@ async function boot() {
       state.map.pos = { q: g.q, r: g.r };
       if (!state.map.explored.includes(g.q + ',' + g.r)) state.map.explored.push(g.q + ',' + g.r);
       if (mapHandle && mapHandle.refresh) mapHandle.refresh();
-      return alloc ? enterLevel('hoard', g.q, g.r, { alloc }) : openHoardUi(g.q, g.r);
+      return alloc ? hostFlow('level', () => enterLevel('hoard', g.q, g.r, { alloc })) : openHoardUi(g.q, g.r);
     },
     hoardTier(q, r) { return hoardTier(state, q, r); },
     advanceMarket(sec) { for (let left = sec; left > 0; left -= 60) tickMarket(state, Math.min(60, left)); },   // debug / smoke tests

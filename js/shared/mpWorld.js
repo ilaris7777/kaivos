@@ -17,7 +17,7 @@ import { cleanLock } from '../net/crypto.js';
 import { normalizeCode } from '../net/gameCode.js';
 
 export const MP_KIND = 'mp';
-export const PARTY_MAX = 32;                              // guests remembered per world (a key beyond this is not saved: the oldest stay)
+export const PARTY_MAX = 32;                              // guests remembered per world (the newest are kept: see partyToSave / trimParty)
 export const GUEST_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const GUEST_KEY_STORE = 'kaivos:guestKey';         // localStorage key of a guest browser's own key
 
@@ -42,34 +42,65 @@ export function guestKeyFrom(store, suffix = '') {
   return key;
 }
 
-const cleanName = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 16).trim() : '');   // = net/protocol.js cleanName
+const cleanName = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, '').slice(0, 16).trim() : '');   // = net/protocol.js cleanName (also bidi / zero-width format characters)
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const perPlayer = (pl) => { const o = {}; if (isObj(pl)) for (const k of Object.keys(pl)) if (!SHARED_PLAYER_KEYS.includes(k)) o[k] = pl[k]; return o; };
 
-/** The party as saved: { key: { name, player (per-player keys only), backpack } }. `party` is a Map(key -> { name, player, backpack }) of live slices. */
+/**
+ * The party as saved: { key: { name, player (per-player keys only), backpack } }. `party` is a Map(key -> { name, player, backpack }) of live slices in
+ * the order the guests last joined (the host moves a joining key to the end). At most PARTY_MAX are written: the NEWEST (the last entries), oldest first.
+ */
 export function partyToSave(party) {
   const out = {};
   if (!party) return out;
-  for (const [key, s] of party) {
-    if (!cleanGuestKey(key) || !s || !isObj(s.player) || !isObj(s.backpack)) continue;
-    if (Object.keys(out).length >= PARTY_MAX) break;
-    out[key] = { name: cleanName(s.name) || 'Vieras', player: perPlayer(s.player), backpack: s.backpack };
-  }
+  const keep = [];
+  for (const [key, s] of party) if (cleanGuestKey(key) && s && isObj(s.player) && isObj(s.backpack)) keep.push([key, s]);
+  for (const [key, s] of keep.slice(-PARTY_MAX)) out[key] = { name: cleanName(s.name) || 'Vieras', player: perPlayer(s.player), backpack: s.backpack };
   return out;
+}
+
+/** A slice with nothing worth keeping: an empty backpack, no tools bought, no upgrades. */
+export function emptySlice(s) {
+  if (!s || !isObj(s.player)) return true;
+  const items = s.backpack && isObj(s.backpack.items) ? s.backpack.items : {};
+  if (Object.values(items).some((n) => Number(n) > 0.004)) return false;
+  if (Array.isArray(s.player.owned) && s.player.owned.length) return false;
+  if (isObj(s.player.upgrades) && Object.values(s.player.upgrades).some((n) => Number(n) > 0)) return false;
+  return true;
+}
+
+/**
+ * Keep the live party Map at most `max` entries: the oldest ABSENT guests go first, empty slices before ones with something in them. Keys in `active`
+ * (the guests playing right now) are never dropped. Returns the dropped keys.
+ */
+export function trimParty(party, active = new Set(), max = PARTY_MAX) {
+  const dropped = [];
+  if (!(party instanceof Map)) return dropped;
+  while (party.size > max) {
+    let pick = null, first = null;
+    for (const [key, s] of party) {
+      if (active.has(key)) continue;
+      if (first === null) first = key;
+      if (emptySlice(s)) { pick = key; break; }
+    }
+    const k = pick !== null ? pick : first;
+    if (k === null) break;                                  // everyone left is playing
+    party.delete(k); dropped.push(k);
+  }
+  return dropped;
 }
 
 /**
  * Read a saved party back: Map(key -> { name, player, backpack }). Each slice is validated exactly like the host's own player and backpack: it is put into a
  * copy of the world's (unmigrated) state in place of the host's per-player keys and run through migrate() (the same migrations, sanitizers and caps), then
- * taken back out. Junk keys, junk entries and anything past PARTY_MAX are dropped. rawState: the blob's state BEFORE migration (a JSON string or an object
+ * taken back out. Junk keys and junk entries are dropped; past PARTY_MAX the newest (last) entries are kept. rawState: the blob's state BEFORE migration (a JSON string or an object
  * that is not changed), v: the blob's version.
  */
 export function sanitizeParty(raw, rawState, v) {
   const out = new Map();
   if (!isObj(raw)) return out;
   const base = typeof rawState === 'string' ? rawState : JSON.stringify(rawState || {});
-  for (const key of Object.keys(raw)) {
-    if (out.size >= PARTY_MAX) break;
+  for (const key of Object.keys(raw).filter((k) => cleanGuestKey(k)).slice(-PARTY_MAX)) {
     const e = raw[key];
     if (!cleanGuestKey(key) || !isObj(e) || !isObj(e.player)) continue;
     try {

@@ -48,7 +48,7 @@ function sparkline(hist) {
 const matName = (id) => t('mat.' + MATERIALS[id].id);
 
 /** Why a guest's request failed (the host's answer, js/net/actions.js): shown in the shop's message line. */
-const REMOTE_FAIL = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', timeout: 'net.actFail', left: 'net.actFail', error: 'net.actFail', notReady: 'net.actFail', rate: 'net.actFail', gone: 'net.actFail', level: 'net.hostOnly', param: 'net.actFail', bad: 'net.actFail' };
+const REMOTE_FAIL = { hostOnly: 'net.hostOnly', notThere: 'net.notThere', timeout: 'net.actUnsure', left: 'net.actFail', error: 'net.actFail', notReady: 'net.actFail', rate: 'net.actFail', gone: 'net.actFail', level: 'net.hostOnly', param: 'net.actFail', bad: 'net.actFail' };
 
 /**
  * ctx: { state, mine, actions: { close, save, toMap?, teleportToBeacon(i), newMine? }, econ? }. econ: the economy port (js/net/econPort.js): the shop changes the
@@ -82,7 +82,7 @@ export function openShop(root, ctx) {
     return b;
   }
   function act(res, okKey, failKeys) {
-    msg = res && res.ok === false ? t(failKeys[res.reason] || REMOTE_FAIL[res.reason] || 'shop.goods.noMoney') : okKey ? t(okKey) : '';
+    msg = res && res.ok === false ? t((res.reason === 'timeout' && REMOTE_FAIL.timeout) || failKeys[res.reason] || REMOTE_FAIL[res.reason] || 'shop.goods.noMoney') : okKey ? t(okKey) : '';   // a timeout is unsure: the host may have done it (the sync shows)
     if (okKey && !(res && res.ok === false)) bus.emit('sfx', { id: okKey === 'shop.up.bought' ? 'upgrade' : 'buy' });
     render();
   }

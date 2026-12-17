@@ -53,7 +53,7 @@ export function createNetPanel(root, ctx) {
   btns.append(h('button', { class: 'btn small', type: 'button', 'data-act': 'net-stop', text: t(host ? 'net.stop' : 'net.leave'), onclick: () => ctx.onStop() }));
 
   // ---- host: internet, code, link, password, player cap
-  let onlineBox = null, lockBox = null, refreshHost = () => '';
+  let onlineBox = null, lockBox = null, refreshHost = () => '', afterKick = null;
   if (host) {
     const status = h('p', { class: 'net-status', 'aria-live': 'polite' });
     const code = h('output', { class: 'net-code', 'data-net': 'code' });
@@ -108,6 +108,11 @@ export function createNetPanel(root, ctx) {
       if (document.activeElement !== max) max.value = String(mx);
       return [st, o && o.reason, o && o.code, locked, mx].join('|');
     };
+    afterKick = (nm) => {                       // "Potkaise ja vaihda salasana": the kicked key is banned, a new password keeps out a new key too
+      body.hidden = false; fold.textContent = '–'; fold.setAttribute('aria-expanded', 'true');
+      lockMsg.textContent = t('net.lock.afterKick', { name: nm });
+      try { pw.focus(); } catch (e) { /* not focusable */ }
+    };
     body.append(onlineBox, lockBox);
   }
   body.append(where, linkLine, list, h('p', { class: 'muted net-sub', text: t('net.cashLog') }), log, btns);
@@ -137,6 +142,7 @@ export function createNetPanel(root, ctx) {
       const r = g && ctx.rtt ? ctx.rtt(g.peer) : null;
       li.append(h('span', { text: nm + (id === ctx.localId() ? ' ' + t('net.you') : '') + (i === 0 ? ' · ' + t('net.host') : '') + (r != null ? ' · ' + msText(r) : '') }));
       if (g && ctx.kick) li.append(h('button', { class: 'btn small net-kick', type: 'button', 'data-act': 'kick', 'data-pid': id, text: t('net.kick'), title: t('net.kickTip', { name: nm }), onclick: () => { ctx.kick(id); refresh(true); } }));
+      if (g && ctx.kick && afterKick) li.append(h('button', { class: 'btn small net-kick', type: 'button', 'data-act': 'kick-pw', 'data-pid': id, text: t('net.kickPw'), title: t('net.kickPwTip', { name: nm }), onclick: () => { ctx.kick(id); refresh(true); afterKick(nm); } }));
       return li;
     }));
     const last = lg.slice(-5).reverse();

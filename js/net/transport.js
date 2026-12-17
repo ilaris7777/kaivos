@@ -178,6 +178,7 @@ export function createMuxTransport(id = 'mux') {
     onMessage: L.onMessage, onPeer: L.onPeer,
     rtt(to) { const p = split(to), e = p && subs.get(p.tag); return e && e.tr.rtt ? e.tr.rtt(p.id) : null; },
     disconnect(to) { const p = split(to), e = p && subs.get(p.tag); if (e && e.tr.disconnect) e.tr.disconnect(p.id); },
+    linkState(to) { const p = split(to), e = p && subs.get(p.tag); return e && e.tr.linkState ? e.tr.linkState(p.id) : null; },
     close() { if (!open) return; for (const tag of [...subs.keys()]) this.remove(tag); open = false; },
   };
 }

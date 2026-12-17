@@ -15,14 +15,15 @@ import { chargesDelta } from '../mine/model/blast.js';
 import { encodeFog } from '../mine/model/fog.js';
 import { playerCtx, addPartyMember, removePartyMember, HOST_ID, SHARED_PLAYER_KEYS } from '../shared/party.js';
 import { enableCashLog, cashLog } from '../shared/cashLog.js';
-import { cleanGuestKey } from '../shared/mpWorld.js';
+import { cleanGuestKey, trimParty } from '../shared/mpWorld.js';
 import { bus } from '../shared/bus.js';
 import { CH } from '../mine/model/sand.js';
 import { runAction } from './actions.js';
 import { cleanLock, newNonce, verifyProof } from './crypto.js';
 import {
   VERSIONS, MAX_PLAYERS, MIN_PLAYERS, AUTH_PER_MIN, AUTH_ALL_PER_MIN, FRAME_EVERY, KV_EVERY, FOG_EVERY, GUEST_MAX_BYTES, JITTER_MAX, GUEST_TIMEOUT_MS, RATE, EDGE_IN,
-  versionMismatch, cleanInput, clampAim, cleanName, int, str, encodeChunk, encodeCells, packBody,
+  JOIN_DEADLINE_MS, REPLACE_SILENT_MS, REWELCOME_MS, REWELCOME_MAX_MS, PAGE_CHARS,
+  versionMismatch, cleanInput, clampAim, cleanName, uniqueName, int, str, encodeChunk, encodeCells, packBody,
 } from './protocol.js';
 
 /** Top-level state keys that are never synced (per player, device-local or a pure clock). */
@@ -65,14 +66,20 @@ function meValue(ctx) {
  * the map (partyToSave) always writes what the guests have now. Default: an empty map (the world keeps no guests).
  * lock: { salt, key, it } (js/net/crypto.js makeLock) = the world's password: a new guest must answer the challenge 'auth' { n, salt, it } with
  * hello { ..., n, proof: HMAC(K, n ‖ key) } before it is admitted (wrong -> refuse 'password'; at most AUTH_PER_MIN tries a minute per peer, AUTH_ALL_PER_MIN
- * in all -> 'tooMany'). null / missing = no password. maxPlayers: 2..4 with the host (default 4). Both can change while hosting (setLock, setMaxPlayers).
+ * for keys the world does not know -> 'tooMany'). null / missing = no password. maxPlayers: 2..4 with the host (default 4). Both can change while hosting
+ * (setLock, setMaxPlayers). A kicked guest's KEY is banned for the session (banned()); a new password keeps out one who makes up a new key.
+ * pageChars: a welcome whose terrain delta is longer goes in pages (tests shrink it). joinDeadlineMs: a connected peer that has not joined in this long
+ * is disconnected (default JOIN_DEADLINE_MS).
  */
 export function createHost(opts) {
   const tr = opts.transport, now = opts.now || (() => Date.now()), versions = opts.versions || VERSIONS, emit = opts.onEvent || (() => {});
-  const hostName = cleanName(opts.name) || 'Isäntä';
+  const hostName = cleanName(opts.name) || 'Isäntä', pageChars = opts.pageChars || PAGE_CHARS, joinDeadline = opts.joinDeadlineMs || JOIN_DEADLINE_MS;
   const guests = new Map();        // peerId -> guest record
-  const buckets = new Map();       // peerId -> rate bucket (also for peers that have not joined)
+  const buckets = new Map();       // peerId -> rate bucket (also for peers that have not joined; pruned when they leave or go quiet)
   const kicked = new Set(), party = opts.party instanceof Map ? opts.party : new Map();   // party: guest key -> slice (the world's guests; a rejoin with the same key gets its slice back)
+  const banned = new Set(Array.isArray(opts.banned) ? opts.banned.map(cleanGuestKey).filter(Boolean) : []);   // guest keys kicked this session
+  const waiting = new Map();       // peer -> when it connected (or left the game): one that has not joined within JOIN_DEADLINE_MS is disconnected
+  const hinted = new Map();        // peer -> when it was last told to re-join (an input / action from a peer the host does not know)
   const stats = { frames: 0, rejected: {}, inputs: 0, dropped: 0 };
   const kv = new Map();            // key -> { v, json }
   let tick = 0, seq = 0, ep = 1, closed = false;
@@ -155,8 +162,21 @@ export function createHost(opts) {
     const kvAll = {}; for (const [k, e] of kv) kvAll[k] = { v: e.v, d: JSON.parse(e.json) };
     const cv = {}; for (let k = 0; k < cur.ver.length; k++) if (cur.ver[k]) cv[k] = cur.ver[k];
     g.meJson = JSON.stringify(meValue(playerCtx(st, g.pid))); g.meV++;
-    send(g.peer, { t: 'welcome', ep, pid: g.pid, seq, tick, host: hostName, args: m.createArgs || null, delta: getDelta(m), cv, kv: kvAll, me: { v: g.meV, d: JSON.parse(g.meJson) },
-      p: bodies(), el: st.mine && st.mine.elevator ? st.mine.elevator : null, acked: g.consumed });
+    const delta = getDelta(m), pages = pageDelta(delta.chunks);
+    if (pages.length > 1) delta.chunks = {};        // a big (deep, well-dug) mine: the chunks follow in pages, so no single message nears the size cap
+    send(g.peer, { t: 'welcome', ep, pid: g.pid, seq, tick, host: hostName, args: m.createArgs || null, delta, cv, kv: kvAll, me: { v: g.meV, d: JSON.parse(g.meJson) },
+      p: bodies(), el: st.mine && st.mine.elevator ? st.mine.elevator : null, acked: g.consumed, dp: pages.length > 1 ? pages.length : undefined });
+    if (pages.length > 1) pages.forEach((c, i) => send(g.peer, { t: 'wd', ep, i, n: pages.length, c }));
+  }
+  /** The delta's chunks split into pages of about pageChars characters each (one page when it is small). */
+  function pageDelta(chunks) {
+    const pages = [{}]; let len = 0;
+    for (const [k, v] of Object.entries(chunks)) {
+      const n = k.length + v.length + 6;
+      if (len + n > pageChars && len > 0) { pages.push({}); len = 0; }
+      pages[pages.length - 1][k] = v; len += n;
+    }
+    return pages;
   }
   function placeBody(g) {
     const m = cur.mine;
@@ -176,8 +196,9 @@ export function createHost(opts) {
     if (!c || msg.n !== c.n || typeof msg.proof !== 'string') { challenge(peer); return; }   // no open challenge for this answer (old, replayed, another peer's): a fresh one
     const t = now(), mine = (tries.get(peer) || []).filter((x) => t - x < 60000);
     allTries = allTries.filter((x) => t - x < 60000);
-    if (mine.length >= AUTH_PER_MIN || allTries.length >= AUTH_ALL_PER_MIN) { reject(null, 'tooMany'); refuseTo(peer, { reason: 'tooMany' }); return; }
-    mine.push(t); allTries.push(t); tries.set(peer, mine);
+    const known = party.has(key);                   // a key that has played in this world is not held up by strangers' tries (only by its own, per peer)
+    if (mine.length >= AUTH_PER_MIN || (!known && allTries.length >= AUTH_ALL_PER_MIN)) { reject(null, 'tooMany'); refuseTo(peer, { reason: 'tooMany' }); return; }
+    mine.push(t); if (!known) allTries.push(t); tries.set(peer, mine);
     if (tries.size > 256) tries.delete(tries.keys().next().value);
     nonces.delete(peer);                            // used once: the same proof never passes again
     verifying.add(peer);
@@ -197,28 +218,47 @@ export function createHost(opts) {
     if (v) { reject(null, 'version'); refuseTo(peer, { reason: 'version', field: v, host: versions }); return; }
     let g = guests.get(peer);
     if (!g) {
-      const name = cleanName(msg.name), key = cleanGuestKey(msg.key);
-      if (!name) { refuseTo(peer, { reason: 'name' }); return; }
+      const raw = cleanName(msg.name), key = cleanGuestKey(msg.key);
+      if (!raw) { refuseTo(peer, { reason: 'name' }); return; }
       if (!key) { refuseTo(peer, { reason: 'key' }); return; }
-      if ([...guests.values()].some((x) => x.key === key)) { reject(null, 'inUse'); refuseTo(peer, { reason: 'inUse' }); return; }   // the same browser in another tab
-      if (guests.size + 1 >= maxPlayers) { reject(null, 'full'); refuseTo(peer, { reason: 'full', max: maxPlayers }); return; }
+      if (banned.has(key)) { reject(null, 'kicked'); refuseTo(peer, { reason: 'kicked' }); return; }
+      const old = [...guests.values()].find((x) => x.key === key);
+      const replace = !!old && (now() - old.heard > REPLACE_SILENT_MS || (tr.linkState && tr.linkState(old.peer) === 'grace'));   // the same player back on a new connection
+      if (old && !replace) {                        // the old connection spoke lately: wait REPLACE_SILENT_MS (no answer: the newcomer says hello again) ...
+        if (!old.contest) old.contest = now();
+        if (now() - old.contest < REPLACE_SILENT_MS + 500) return;
+        old.contest = 0; reject(null, 'inUse'); refuseTo(peer, { reason: 'inUse' }); return;   // ... it kept talking: the same browser in another tab, still playing
+      }
+      if (guests.size - (old ? 1 : 0) + 1 >= maxPlayers) { reject(null, 'full'); refuseTo(peer, { reason: 'full', max: maxPlayers }); return; }
       if (lock && !authed.has(peer)) { if (msg.proof === undefined) challenge(peer); else checkProof(peer, msg, key); return; }
+      if (old) {                                    // only after the password check: a key alone never pushes anyone out
+        send(old.peer, { t: 'kick', reason: 'replaced' }); leave(old.peer, 'replaced');
+        if (tr.disconnect) tr.disconnect(old.peer);
+      }
+      const name = uniqueName(raw, [hostName, 'Isäntä', ...[...guests.values()].map((x) => x.name)]);
       const pid = freePid(), st = opts.getState(), saved = party.get(key);
-      g = { peer, pid, key, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9 };
-      guests.set(peer, g);
+      g = { peer, pid, key, name, q: [], lastSeq: 0, consumed: 0, last: IDLE, heard: now(), acts: new Map(), meJson: '', meV: 0, needC: new Set(), needK: new Set(), toastT: 0, toastN: 0, welcomedAt: -1e9, gap: REWELCOME_MS };
+      guests.set(peer, g); waiting.delete(peer); hinted.delete(peer);
       const ctx = addPartyMember(st, pid, saved ? { player: saved.player, backpack: saved.backpack } : undefined);
       party.delete(key); party.set(key, { name, player: ctx.player, backpack: ctx.backpack });   // the live slice (re-inserted: the newest player last)
+      trimParty(party, new Set([...guests.values()].map((x) => x.key)));   // the oldest absent guests (empty slices first) make room
       placeBody(g);
       emit('join', { pid, name, back: !!saved });
-    } else if (now() - g.welcomedAt < 2000) return;   // a joined guest asking again (it missed the welcome, or a new world): at most every 2 s
+    } else {                                        // a joined guest asking again: it missed the welcome, or it is behind (a new world) or re-joining
+      g.heard = now();
+      if (msg.ep === ep) return;                    // it has this world already
+      if (now() - g.welcomedAt < g.gap) return;    // at most every 2 s, backing off to 16 s (a big welcome is not sent again and again)
+      g.gap = Math.min(REWELCOME_MAX_MS, g.gap * 2);
+    }
     g.welcomedAt = now();
     welcome(g);
   }
   function leave(peer, reason) {
-    authed.delete(peer); nonces.delete(peer);
+    authed.delete(peer); nonces.delete(peer); buckets.delete(peer);
     const g = guests.get(peer);
     if (!g) return;
     guests.delete(peer);
+    if (reason === 'timeout') { send(peer, { t: 'kick', reason: 'timeout' }); waiting.set(peer, now()); }   // told, so a guest that is still there re-joins at once (not a ban)
     const st = opts.getState(), ctx = playerCtx(st, g.pid);
     party.set(g.key, { name: g.name, player: ctx.player, backpack: ctx.backpack });   // kept for the save and a rejoin
     removePartyMember(st, g.pid);
@@ -228,6 +268,7 @@ export function createHost(opts) {
 
   function onInputs(g, m) {
     if (m.ep !== ep || !Array.isArray(m.l) || m.l.length > 32) return;
+    g.gap = REWELCOME_MS;                           // it has the world: a later re-welcome may come quickly again
     const s0 = int(m.s, 1, 2 ** 31);
     if (s0 == null) return;
     const hb = playerCtx(opts.getState(), g.pid).player.hotbar.length;
@@ -262,14 +303,23 @@ export function createHost(opts) {
     if (JSON.stringify(m).length > GUEST_MAX_BYTES) { reject(guests.get(peer), 'size'); return; }
     if (m.t === 'hello') { join(peer, m); return; }
     const g = guests.get(peer);
-    if (!g) return;                                 // not joined (or a host-only message type from a peer): ignored
+    if (!g) {                                       // not joined: an input or action from a peer we dropped (a timeout it missed) is told to re-join
+      if ((m.t === 'in' || m.t === 'act') && !kicked.has(peer) && now() - (hinted.get(peer) || -1e9) > 1000) {
+        hinted.set(peer, now()); if (hinted.size > 64) hinted.delete(hinted.keys().next().value);
+        send(peer, { t: 'refuse', reason: 'rejoin' });
+      }
+      return;
+    }
     g.heard = now();
     if (m.t === 'in') onInputs(g, m);
     else if (m.t === 'act') onAct(g, m, b);
     else if (m.t === 'bye') leave(peer, 'bye');
     else reject(g, 'bad');
   }));
-  offs.push(tr.onPeer((peer, what) => { if (what === 'leave') { leave(peer, 'gone'); nonces.delete(peer); authed.delete(peer); } }));
+  offs.push(tr.onPeer((peer, what) => {
+    if (what === 'leave') { leave(peer, 'gone'); nonces.delete(peer); authed.delete(peer); buckets.delete(peer); waiting.delete(peer); hinted.delete(peer); tries.delete(peer); }
+    else if (what === 'join' && !guests.has(peer)) waiting.set(peer, now());
+  }));
   // a guest's own toasts (backpack full, too hard, ...) go to that guest
   offs.push(bus.on('toast', (p) => {
     const a = bus.actor;
@@ -349,7 +399,7 @@ export function createHost(opts) {
     if (cur.mine === m && cur.mat.length === m.mat.length) return true;
     ep++; adopt(m);                                 // a new mine, a level, or the mine grew: every guest re-joins
     for (const g of guests.values()) { g.q.length = 0; g.lastSeq = 0; g.consumed = 0; g.last = IDLE; placeBody(g); }
-    for (const g of guests.values()) { g.welcomedAt = now(); welcome(g); }
+    for (const g of guests.values()) { g.welcomedAt = now(); g.gap = REWELCOME_MS; welcome(g); }
     return true;
   }
 
@@ -365,11 +415,24 @@ export function createHost(opts) {
   }
   function kick(pid, reason = 'kick') {
     for (const g of guests.values()) if (g.pid === pid) {
-      send(g.peer, { t: 'kick', reason }); kicked.add(g.peer); leave(g.peer, reason);
+      send(g.peer, { t: 'kick', reason }); kicked.add(g.peer); banned.add(g.key); leave(g.peer, reason);
       if (tr.disconnect) tr.disconnect(g.peer);    // a real carrier also drops the connection (after the kick message went out)
       return true;
     }
     return false;
+  }
+
+  /** Once a second: silent guests time out, peers that never join are disconnected, rate buckets of peers gone quiet are forgotten. */
+  function housekeeping() {
+    const t = now();
+    for (const g of [...guests.values()]) if (t - g.heard > GUEST_TIMEOUT_MS) leave(g.peer, 'timeout');
+    for (const [peer, at] of [...waiting]) {
+      if (guests.has(peer)) { waiting.delete(peer); continue; }
+      if (t - at > joinDeadline && !verifying.has(peer)) { waiting.delete(peer); nonces.delete(peer); if (tr.disconnect) tr.disconnect(peer); }
+    }
+    for (const [peer, b] of [...buckets]) if (!guests.has(peer) && t - b.t > 60000) buckets.delete(peer);
+    for (const [peer, l] of [...tries]) if (!l.some((x) => t - x < 60000)) tries.delete(peer);
+    for (const [peer, at] of [...hinted]) if (t - at > 60000) hinted.delete(peer);
   }
 
   enableCashLog(opts.getState());
@@ -383,6 +446,8 @@ export function createHost(opts) {
 
   return {
     get tick() { return tick; }, get seq() { return seq; }, get ep() { return ep; }, stats,
+    /** Bookkeeping sizes (tests: nothing grows without bound). */
+    get tracked() { return { buckets: buckets.size, waiting: waiting.size, hinted: hinted.size, tries: tries.size, nonces: nonces.size, party: party.size }; },
     get guests() { return [...guests.values()].map((g) => ({ pid: g.pid, name: g.name, peer: g.peer, queued: g.q.length })); },
     roster,
     /**
@@ -401,9 +466,11 @@ export function createHost(opts) {
       tickCountdown();
       if (tick % KV_EVERY === 0) refreshKv(tick % FOG_EVERY === 0);
       if (tick % FRAME_EVERY === 0) sendFrame();
-      if (tick % 60 === 0) { const t = now(); for (const g of [...guests.values()]) if (t - g.heard > GUEST_TIMEOUT_MS) leave(g.peer, 'timeout'); }
+      if (tick % 60 === 0) housekeeping();
     },
     kick, close,
+    /** Guest keys kicked this session (refused 'kicked' however they come back). */
+    banned() { return [...banned]; },
     /** The world's guests (Map key -> live slice): what the mp save writes (mpWorld.partyToSave). The active guests' slices are refreshed first. */
     party() { const st = opts.getState(); for (const g of guests.values()) { const c = playerCtx(st, g.pid); party.set(g.key, { name: g.name, player: c.player, backpack: c.backpack }); } return party; },
     /**

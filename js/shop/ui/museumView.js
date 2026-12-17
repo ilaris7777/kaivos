@@ -37,7 +37,7 @@ export function openMuseum(root, ctx) {
     donated(id, Mu.donate(state, id));
   }
   function donated(id, r) {
-    if (!r || !r.ok) { msg = t(r && r.reason === 'done' ? 'shop.museum.done' : r && r.reason === 'notThere' ? 'net.notThere' : 'shop.museum.few'); render(); return; }
+    if (!r || !r.ok) { msg = t(r && r.reason === 'done' ? 'shop.museum.done' : r && r.reason === 'notThere' ? 'net.notThere' : r && r.reason === 'timeout' ? 'net.actUnsure' : 'shop.museum.few'); render(); return; }
     msg = t('shop.museum.given', { name: matName(id), p: fmtPct(Mu.museumBonus(state)) });
     for (const g of Array.isArray(r.grants) ? r.grants : []) { msg += ' ' + t('shop.museum.grantMsg', { n: fmt(g.amount) }); bus.emit('toast', { key: 'shop.museum.grant', vars: { n: fmt(g.amount) } }); }
     if (ctx.actions && ctx.actions.save) ctx.actions.save();

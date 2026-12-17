@@ -18,6 +18,7 @@ import { int, num, str } from './protocol.js';
 import { TOOLS, ownsTool } from '../mine/data/tools.js';
 import { RECIPE_INDEX } from '../mine/data/recipes.js';
 import { dropItem } from '../mine/model/backpack.js';
+import { bus } from '../shared/bus.js';
 
 /** Actions only the host may take (decision 5): the map token, bridges, the next mine, levels, map steps, the museum's grants (paid once per world, by donation). */
 export const HOST_ONLY = Object.freeze(['newMine', 'mapMove', 'buildBridge', 'enterLevel', 'buySteps', 'claim', 'museumGrant', 'acceptOffer', 'buyStepPack']);
@@ -93,5 +94,8 @@ export function runAction(state, mine, id, name, params) {
   const body = mine.players[i];
   if (!at(mine, A.where, body)) return fail('notThere');
   const p = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
+  const prev = bus.actor;
+  bus.actor = id;                                   // what the model says while running it (a toast, a pickup popup) is this player's: the host sends a guest's toasts to that guest
   try { return A.run(playerCtx(state, id).state, p, mine, body) || fail('none'); } catch (e) { console.error(e); return fail('error'); }
+  finally { bus.actor = prev; }
 }

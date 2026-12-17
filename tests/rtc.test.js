@@ -415,3 +415,74 @@ test('mp save: the lobby (code, lock, max players, online) round-trips; only sal
   assert.ok(!('lobby' in JSON.parse(await storage.get(slotKey('s2')))));
   assert.equal(decodeMessage('{"t":"x"}').t, 'x');
 });
+
+// ---------------------------------------------------------------- review fixes: connection slots, intake limits, auth lock-out
+test('rtc host: opening connections hold a slot (max players + 2 by default) and give it back when they never open; a grace link says so', async () => {
+  const { MAX_CONNS } = await import('../js/net/rtcTransport.js');
+  const { MAX_PLAYERS } = await import('../js/net/protocol.js');
+  assert.equal(MAX_CONNS, MAX_PLAYERS + 2);
+  const net = createFakePeerNet();
+  const host = createRtcTransport({ Peer: net.Peer, role: 'host', code: 'SKT234', timing: FAST, maxConns: 3 }); await host.ready;
+  let peak = 0; const watch = setInterval(() => { peak = Math.max(peak, host.conns); }, 1);
+  const gs = [];
+  for (let i = 0; i < 5; i++) { const id = 'kaivos-g-blk' + i; net.blockIce(id, 'kaivos-SKT234'); gs.push(createRtcTransport({ Peer: net.Peer, role: 'guest', code: 'SKT234', timing: FAST, peerId: id })); }
+  await Promise.allSettled(gs.map((g) => g.ready));
+  clearInterval(watch);
+  assert.ok(peak >= 1 && peak <= 3, 'never more than maxConns, opening ones included (' + peak + ')');
+  await until(() => host.conns === 0, 1000, 'opening slots freed');
+  net.unblock();
+  const ok = createRtcTransport({ Peer: net.Peer, role: 'guest', code: 'SKT234', timing: FAST, peerId: 'kaivos-g-real' });
+  await ok.ready;
+  await until(() => host.peers().includes('kaivos-g-real'), 500, 'a real guest still gets in');
+  assert.equal(host.linkState('kaivos-g-real'), 'open');
+  net.cut('kaivos-g-real', 'kaivos-SKT234');
+  await until(() => host.linkState('kaivos-g-real') === 'grace', 500, 'grace');
+  ok.close(); host.close();
+});
+
+test('rtc host: a flooding connection is metered before parsing (pings and chunks too) and closed when it keeps on', async () => {
+  const net = createFakePeerNet();
+  const host = createRtcTransport({ Peer: net.Peer, role: 'host', code: 'FKD234', timing: { ...FAST, pingMs: 60000 }, inRate: { framesPerS: 10, framesBurst: 20, dropKick: 150 } }); await host.ready;
+  const g = createRtcTransport({ Peer: net.Peer, role: 'guest', code: 'FKD234', timing: { ...FAST, pingMs: 60000 }, peerId: 'kaivos-g-flood' }); await g.ready;
+  const got = [], ev = []; host.onMessage((f, m) => got.push(m.n)); host.onPeer((p, w) => ev.push(w));
+  try {
+  await until(() => host.peers().length === 1);
+  const conn = net.conns.find((c) => c._self === 'kaivos-g-flood' && c.open);
+  let pongs = 0; conn.on('data', (d) => { if (d[0] === 'q') pongs++; });
+  for (let i = 0; i < 60; i++) conn.send('p' + i);                 // pings are frames too
+  for (let i = 0; i < 60; i++) g.send('*', { t: 'in', n: i });
+  await sleep(40);
+  assert.ok(pongs + got.length <= 22 && pongs > 10, 'at most the burst got through, pings included (' + pongs + ' pongs, ' + got.length + ' messages)');
+  assert.deepEqual(ev, [], 'not closed yet');
+  for (let i = 0; i < 200; i++) g.send('*', { t: 'in', n: 1000 + i });
+  await until(() => ev.includes('leave'), 1000, 'closed for flooding');
+  assert.ok(!got.some((n) => n >= 1100), 'the rest of the flood was never parsed');
+  } finally { g.close(); host.close(); }
+});
+
+test('auth: strangers using up the shared try budget do not lock out a key the world knows; a new key is held up', async () => {
+  const hub = createFakeHub({ latency: 5, seed: 4 });
+  const state = newGame(31), mine = await createMine({ seed: 31 });
+  const lock = await C.makeLock('sala-kana');
+  const host = createHost({ transport: hub.connect('H'), getState: () => state, getMine: () => mine, now: () => hub.now, lock, party: new Map() });
+  const v = (await import('../js/net/protocol.js')).VERSIONS, { AUTH_ALL_PER_MIN } = await import('../js/net/protocol.js');
+  const run = async (n) => { for (let i = 0; i < n; i++) { host.step(null, STEP); hub.advance(MS); await flush(); } };
+  // the world knows Aino: she joins once, then leaves
+  const clients = [];
+  const add = (peer, key, pw = 'sala-kana') => { const c = createGuest({ transport: hub.connect(peer), name: peer, key, now: () => hub.now, password: pw, deriveKey: memoDerive }); clients.push(c); return c; };
+  const settle = async (fn) => { const t0 = Date.now(); while (!fn() && Date.now() - t0 < 8000) { host.step(null, STEP); for (const c of clients) c.step(null, STEP); hub.advance(MS); await flush(); await sleep(1); } };
+  const a = add('A', 'aino-key-0001'); await settle(() => a.status === 'ready'); assert.equal(a.status, 'ready');
+  a.leave(); clients.length = 0; await run(10);
+  // strangers burn the shared budget with junk proofs from fresh peer ids
+  for (let i = 0; i < AUTH_ALL_PER_MIN + 5; i++) {
+    const r = hub.connect('S' + i), got = []; r.onMessage((f, m) => got.push(m));
+    r.send('H', { t: 'hello', v, name: 'S', key: 'stranger-' + String(i).padStart(4, '0') }); await run(3);
+    const ch = got.find((m) => m.t === 'auth');
+    r.send('H', { t: 'hello', v, name: 'S', key: 'stranger-' + String(i).padStart(4, '0'), n: ch.n, proof: 'junk' }); await run(3);
+  }
+  const late = add('N', 'newcomer-key-01'); await settle(() => late.status === 'refused');
+  assert.equal(late.reason, 'tooMany', 'a key the world does not know waits a minute');
+  const back = add('A2', 'aino-key-0001'); await settle(() => back.status === 'ready' || back.status === 'refused');
+  assert.equal(back.status, 'ready', 'a known key still gets in');
+  host.close();
+});

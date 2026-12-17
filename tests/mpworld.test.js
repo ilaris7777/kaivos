@@ -15,7 +15,8 @@ import { cashLog, enableCashLog } from '../js/shared/cashLog.js';
 import { createSaver } from '../js/shared/save.js';
 import { createSlots, slotKey } from '../js/shared/slots.js';
 import { createMemoryBackend } from '../js/shared/storage.js';
-import { MP_KIND, partyToSave, sanitizeParty, cleanGuestKey, newGuestKey, guestKeyFrom, mpBlobFrom } from '../js/shared/mpWorld.js';
+import { MP_KIND, PARTY_MAX, partyToSave, sanitizeParty, trimParty, emptySlice, cleanGuestKey, newGuestKey, guestKeyFrom, mpBlobFrom } from '../js/shared/mpWorld.js';
+import { VERSIONS } from '../js/net/protocol.js';
 import { parseImport } from '../js/shared/saveFile.js';
 import { MAT_INDEX } from '../js/mine/data/materials.js';
 import * as E from '../js/shop/model/economy.js';
@@ -68,7 +69,7 @@ test('host: a guest without a key is refused, the same key twice at once is refu
   // a guest with no key gets a random one (createGuest), so make one that sends none at all
   const raw = s.hub.connect('raw'); let refused = null; raw.onMessage((f, m) => { if (m.t === 'refuse') refused = m.reason; });
   raw.send('H', { t: 'hello', v: { proto: 1, app: '0.43', save: SAVE_VERSION, gen: 7 }, name: 'X' });
-  await s.run(90);
+  await s.run(200);                                              // (the twin is refused once the first one has kept talking for ~2.5 s)
   assert.equal(twin.status, 'refused'); assert.equal(twin.reason, 'inUse');
   assert.equal(keyless.status, 'ready', 'createGuest without a key makes one up: a new player');
   assert.equal(refused, 'key');
@@ -349,4 +350,36 @@ test('the guests see where the host is (the map or the mine) and the host\'s map
   await s.run(90);
   assert.deepEqual(c.state.where, { scene: 'map', level: null });
   assert.deepEqual(c.state.map.pos, { q: 2, r: -1 });
+});
+
+// ---------------------------------------------------------------- review fixes: the newest guests are kept
+test('party cap: the save keeps the NEWEST 32 guests; the live party drops the oldest absent ones, empty slices first; a returning guest is never cut', async () => {
+  const slice = (coal) => ({ name: 'x', player: { hotbar: [], upgrades: {}, owned: [] }, backpack: { items: coal ? { [MAT_INDEX.coal]: coal } : {} } });
+  const m = new Map(); for (let i = 0; i < 40; i++) m.set('guestkey-' + String(i).padStart(3, '0'), slice(i % 2));
+  const saved = partyToSave(m);
+  assert.equal(Object.keys(saved).length, PARTY_MAX);
+  assert.ok('guestkey-039' in saved && !('guestkey-007' in saved), 'the newest kept, the oldest cut');
+  assert.deepEqual(Object.keys(saved), [...m.keys()].slice(-PARTY_MAX), 'oldest first, as joined');
+  assert.deepEqual([...sanitizeParty({ ...Object.fromEntries([...m].map(([k, v]) => [k, v])) }, newGame(1), SAVE_VERSION).keys()], [...m.keys()].slice(-PARTY_MAX), 'loading keeps the newest too');
+  assert.equal(emptySlice(slice(0)), true); assert.equal(emptySlice(slice(2)), false);
+  assert.equal(emptySlice({ player: { owned: ['drill'] }, backpack: { items: {} } }), false);
+  const live = new Map(m), dropped = trimParty(live, new Set(['guestkey-000']));
+  assert.equal(live.size, PARTY_MAX); assert.equal(dropped.length, 8);
+  assert.ok(live.has('guestkey-000'), 'a guest playing right now stays');
+  assert.ok(dropped.every((k) => Number(k.slice(-3)) % 2 === 0), 'empty slices go first: ' + dropped.join(','));
+  // over the host: one guest with a full backpack, then 33 quick visitors; the first comes back and keeps its things
+  const party = new Map();
+  const s = await session({ party, guests: [['Aino', KEY_A]] });
+  await s.ready();
+  playerCtx(s.state, s.clients[0].pid).backpack.items[MAT_INDEX.coal] = 5;
+  s.clients[0].leave(); s.clients.length = 0; await s.run(10);
+  for (let i = 0; i < 33; i++) {
+    const r = s.hub.connect('V' + i); r.send('H', { t: 'hello', v: VERSIONS, name: 'V' + i, key: 'visitor-' + String(i).padStart(4, '0') });
+    await s.run(4); r.send('H', { t: 'bye' }); await s.run(2);
+  }
+  assert.ok(party.size <= PARTY_MAX, 'the live map is capped (' + party.size + ')');
+  assert.ok(party.has(KEY_A), 'the guest with something in the backpack was kept over the empty visitors');
+  const back = s.add('Aino', KEY_A, 'A2'); await s.ready();
+  assert.equal(back.state.backpack.items[MAT_INDEX.coal], 5);
+  assert.ok(KEY_A in partyToSave(s.host.party()), 'and saved');
 });

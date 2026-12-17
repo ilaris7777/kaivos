@@ -12,7 +12,7 @@ export const VERSIONS = Object.freeze({ proto: PROTO, app: APP_VERSION, save: SA
 export const MAX_PLAYERS = 4;           // host included
 export const MIN_PLAYERS = 2;           // the smallest player cap a host can set
 export const AUTH_PER_MIN = 5;          // password proofs checked per peer a minute (more -> refuse 'tooMany')
-export const AUTH_ALL_PER_MIN = 30;     // ... and from all peers together (a P2P guest can make up new peer ids)
+export const AUTH_ALL_PER_MIN = 30;     // ... and from all peers together for keys the world does not know (a P2P guest can make up new peer ids); a key in the party is exempt
 export const TICK_HZ = 60, FRAME_EVERY = 4;   // frames at 15 Hz
 export const KV_EVERY = 30;             // shared-state versions checked every 0.5 s
 export const FOG_EVERY = 60;            // the fog mask every 1 s
@@ -20,17 +20,21 @@ export const GUEST_MAX_BYTES = 64 * 1024;     // a guest message over this is re
 export const MAX_AIM = 64;              // cells from the chest: an aim farther out is pulled in (every tool's own reach is shorter; the hook's longest is 56)
 export const INPUT_REDUNDANCY = 12;     // a guest re-sends its last unacknowledged inputs (up to this many) in every input message
 export const JITTER_MAX = 8;            // the host keeps at most this many queued inputs per guest (older ones merge away)
-export const GUEST_TIMEOUT_MS = 20000;  // a silent guest is dropped
+export const GUEST_TIMEOUT_MS = 20000;  // a silent guest is dropped (told with kick { reason: 'timeout' }: it re-joins at once if it is still there)
+export const JOIN_DEADLINE_MS = 10000;  // a connected peer that has not joined in this long is disconnected (frees the carrier's connection slot)
+export const REPLACE_SILENT_MS = 2000;  // a rejoin with a key in use replaces the old connection when that one has been silent this long (or is in its grace)
+export const REWELCOME_MS = 2000, REWELCOME_MAX_MS = 16000;   // a joined guest asking for the world again: re-welcomed at most this often, backing off
+export const PAGE_CHARS = 256 * 1024;   // a welcome whose terrain delta is bigger is sent in pages ('wd') after a small welcome
 export const HOST_TIMEOUT_MS = 10000;   // a guest whose host is silent this long gives up ("Isäntä poistui")
 export const RATE = Object.freeze({ msgPerS: 60, msgBurst: 120, actPerS: 6, actBurst: 12, floodKick: 600 });
 
 /** Host -> guest: hello reply 'welcome' | 'refuse', 'f' (frame), 'kv' (one shared key), 'me' (the guest's own slice), 'ck' (full chunks), 'res' (action result),
- *  'auth' (the password challenge: n nonce, salt, it), 'toast', 'ping' (a hex ping), 'note' (a host-only flow's countdown: k kind, s seconds left, -1 = cancelled), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
-export const HOST_MSG = new Set(['welcome', 'refuse', 'auth', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'note', 'reset', 'bye', 'kick']);
+ *  'wd' (one page of a big welcome's terrain delta: ep, i, n, c chunks), 'auth' (the password challenge: n nonce, salt, it), 'toast', 'ping' (a hex ping), 'note' (a host-only flow's countdown: k kind, s seconds left, -1 = cancelled), 'reset' (new mine / level: rejoin), 'bye' (host left), 'kick'. Guest -> host: 'hello', 'in' (inputs), 'act' (action), 'bye'. */
+export const HOST_MSG = new Set(['welcome', 'wd', 'refuse', 'auth', 'f', 'kv', 'me', 'ck', 'res', 'toast', 'ping', 'note', 'reset', 'bye', 'kick']);
 export const GUEST_MSG = new Set(['hello', 'in', 'act', 'bye']);
 
 /** Why a hello was refused (shown as t('net.refuse.' + reason)). */
-export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name', 'key', 'inUse', 'password', 'needPassword', 'tooMany', 'badAuth', 'insecure']);
+export const REFUSE = Object.freeze(['version', 'full', 'kicked', 'closed', 'name', 'key', 'inUse', 'password', 'needPassword', 'tooMany', 'badAuth', 'insecure', 'rejoin']);
 
 /** Compare a hello's versions with ours: null when they match, else the first mismatching field. */
 export function versionMismatch(v) {
@@ -43,8 +47,24 @@ export function versionMismatch(v) {
 export const num = (v, lo, hi, def = 0) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : def);
 export const int = (v, lo, hi, def = null) => (Number.isInteger(v) && v >= lo && v <= hi ? v : def);
 export const str = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
-/** A display name: plain text, 1-16 characters (shown with textContent only). */
-export const cleanName = (v) => str(v, 16).trim();
+/** A display name: plain text, 1-16 characters (shown with textContent only). Control, line-separator and format characters (\p{Cf}: bidi overrides,
+ *  zero-width joiners / spaces) are stripped, so two names that look the same are the same string. = shared/mpWorld.js cleanName. */
+export const cleanName = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, '').slice(0, 16).trim() : '');
+/** The comparable form of a name (case and Unicode normalisation folded): two names with the same fold are taken as the same name. */
+export const nameFold = (v) => cleanName(v).normalize('NFKC').toLocaleLowerCase('fi').replace(/\s+/g, ' ');
+/**
+ * A guest's name made unique: a name that folds like one in `taken` (the host's own name, 'Isäntä', the other players) gets a number: 'Aino 2', 'Aino 3', ...
+ * (the base is shortened to keep 16 characters).
+ */
+export function uniqueName(name, taken) {
+  const set = new Set([...taken].map(nameFold));
+  if (!set.has(nameFold(name))) return name;
+  for (let i = 2; i < 100; i++) {
+    const suf = ' ' + i, cand = name.slice(0, 16 - suf.length).trim() + suf;
+    if (!set.has(nameFold(cand))) return cand;
+  }
+  return name.slice(0, 12) + ' ' + Math.floor(Math.random() * 900 + 100);
+}
 const pt = (v) => (v && typeof v === 'object' && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : null);
 
 /** The input fields a guest may send for one tick (world-cell aim; everything else is booleans or an axis). */

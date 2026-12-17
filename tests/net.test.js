@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { createFakeHub, encodeMessage, decodeMessage, createBroadcastTransport } from '../js/net/transport.js';
 import { createHost } from '../js/net/host.js';
 import { createGuest } from '../js/net/guest.js';
-import { VERSIONS, MAX_AIM, cleanInput, decodeChunk, encodeChunk, decodeCells, packBody, unpackBody } from '../js/net/protocol.js';
+import { VERSIONS, MAX_AIM, cleanInput, decodeChunk, encodeChunk, decodeCells, packBody, unpackBody, cleanName, uniqueName } from '../js/net/protocol.js';
+import { bus } from '../js/shared/bus.js';
 import { runAction, HOST_ONLY } from '../js/net/actions.js';
 import { createMine, nearShop, teleportToShop } from '../js/mine/model/mine.js';
 import { playerIndex } from '../js/mine/model/players.js';
@@ -350,4 +351,181 @@ test('host kick: the guest is told and cannot come back this session', async () 
   assert.equal(s.host.kick(c.pid), true);
   await s.run(10);
   assert.equal(c.status, 'left'); assert.equal(c.reason, 'kick'); assert.equal(s.mine.players.length, 1);
+});
+
+// ---------------------------------------------------------------- review fixes: zombies, re-welcomes, bans, names, paging, bookkeeping
+const rawHello = (key, x = {}) => ({ t: 'hello', v: VERSIONS, name: 'Raaka', key, ...x });
+
+test('a guest the host timed out (hidden tab) is told and re-joins at once; pulse() keeps a hidden tab in; pending actions end as unsure', async () => {
+  const s = await session({ guests: 1, names: ['Aino'] });
+  await s.ready();
+  const c = s.clients[0];
+  s.clients.length = 0;                                   // the tab is hidden: no animation frames, so no step()
+  for (let i = 0; i < 60 * 25; i++) { s.host.step(IN(), STEP); if (i % 60 === 0) c.pulse(); s.hub.advance(MS); }
+  assert.equal(s.host.guests.length, 1, 'pulse() once a second keeps the guest in');
+  // without pulse: the host drops it after 20 s, and its kick { reason: 'timeout' } brings it straight back
+  for (let i = 0; i < 60 * 22; i++) { s.host.step(IN(), STEP); s.hub.advance(MS); }
+  assert.equal(s.host.guests.length, 0, 'timed out');
+  s.clients.push(c);
+  assert.equal(c.rejoining, true, 'the kick { reason: "timeout" } arrived');
+  assert.deepEqual(await c.act('storeAll', {}), { ok: false, reason: 'notReady' }, 'nothing is sent while the host does not know us');
+  await s.ready();
+  for (let i = 0; i < 300 && !(s.host.guests.length === 1 && !c.rejoining); i++) { await s.run(1); await flush(); }
+  assert.equal(c.status, 'ready'); assert.equal(c.rejoining, false);
+  assert.equal(s.host.guests.length, 1, 'back in the game');
+  assert.ok(playerIndex(s.mine, c.pid) >= 0 && playerIndex(c.mine, c.pid) >= 0, 'with a body on both sides');
+  // an action whose answer never comes is unsure ("Epäselvä – tarkista kassa"), not "failed": the host may have run it
+  s.hub.setLink('H', 'G0', { drop: 1 });
+  let r = null; c.act('storeAll', {}).then((v) => { r = v; });
+  for (let i = 0; i < 60 * 6 && !r; i++) { await s.run(1); await flush(); }
+  assert.deepEqual(r, { ok: false, reason: 'timeout' });
+  s.hub.setLink('H', 'G0', { drop: 0 });
+  const x0 = s.hostBody(c.pid).x;
+  await s.run(120, () => IN(), () => IN({ moveX: 1 }));
+  await s.run(30);
+  const hx = s.hostBody(c.pid).x, gx = c.mine.players[c.mine.localIndex | 0].x;
+  assert.ok(hx - x0 > 5, 'the host moves the guest again');
+  assert.ok(Math.abs(hx - gx) < 0.5, 'and the guest agrees ' + hx + ' ' + gx);
+});
+
+test('a lost timeout kick: frames without our body (or a refuse "rejoin" to our inputs) make the guest say hello again', async () => {
+  const s = await session({ guests: 1, hub: { jitter: 0 } });
+  await s.ready();
+  const c = s.clients[0];
+  s.hub.setLink('G0', 'H', { drop: 1 });                  // the host hears nothing from the guest ...
+  for (let i = 0; i < 60 * 19.5; i++) await s.run(1);
+  s.hub.setLink('H', 'G0', { drop: 1 });                  // ... and the kick is lost too
+  for (let i = 0; i < 60 * 2; i++) await s.run(1);
+  assert.equal(s.host.guests.length, 0);
+  s.hub.setLink('H', 'G0', { drop: 0 });
+  for (let i = 0; i < 90 && !c.rejoining; i++) await s.run(1);
+  assert.equal(c.rejoining, true, 'frames without its own body: re-joining');
+  s.hub.setLink('G0', 'H', { drop: 0 });
+  for (let i = 0; i < 300 && (c.rejoining || !s.host.guests.length); i++) { await s.run(1); await flush(); }
+  assert.equal(s.host.guests.length, 1); assert.equal(c.status, 'ready');
+  // an input or action from a peer the host does not know gets refuse 'rejoin' (at most once a second)
+  const raw = s.hub.connect('Z'), got = [];
+  raw.onMessage((f, m) => got.push(m));
+  for (let i = 0; i < 10; i++) { raw.send('H', { t: 'in', ep: 1, s: 1, l: [] }); raw.send('H', { t: 'act', id: 1, a: 'storeAll', p: {} }); await s.run(3); }
+  const hints = got.filter((m) => m.t === 'refuse');
+  assert.ok(hints.length >= 1 && hints.length <= 2, 'throttled: ' + hints.length);
+  assert.equal(hints[0].reason, 'rejoin');
+  assert.ok(!got.some((m) => m.t === 'res'), 'never run');
+});
+
+test('re-welcome: a joined guest with the current world gets none; one behind gets it with backoff; a hello counts as being there', async () => {
+  const s = await session({ guests: 0 });
+  const raw = s.hub.connect('R'); let welcomes = 0, ep = 0;
+  raw.onMessage((f, m) => { if (m.t === 'welcome') { welcomes++; ep = m.ep; } });
+  raw.send('H', rawHello('raw-key-00001')); await s.run(10);
+  assert.equal(welcomes, 1);
+  for (let i = 0; i < 25; i++) { raw.send('H', rawHello('raw-key-00001', { ep })); await s.run(60); }
+  assert.equal(welcomes, 1, 'it has this world: no welcome again');
+  assert.equal(s.host.guests.length, 1, 'hello alone kept it in for 25 s (no timeout)');
+  for (let i = 0; i < 40; i++) { raw.send('H', rawHello('raw-key-00001', { ep: 0 })); await s.run(60); }
+  assert.ok(welcomes >= 3 && welcomes <= 6, 'behind: re-welcomed at 2, 4, 8, 16 s ... not every 2 s (' + welcomes + ')');
+});
+
+test('rejoin while the old connection is silent replaces it; an active one is still "in use"; a kick bans the KEY for the session', async () => {
+  const s = await session({ guests: 1, names: ['Aino'] });
+  await s.ready();
+  const a = s.clients[0];
+  playerCtx(s.state, a.pid).backpack.items[MAT_INDEX.coal] = 4;
+  // the same key on a new connection while the old one still plays: refused
+  const twin = createGuest({ transport: s.hub.connect('T'), name: 'Aino', key: 'test-key-0', now: () => s.hub.now }); s.clients.push(twin);
+  await s.run(240);
+  assert.equal(twin.status, 'refused'); assert.equal(twin.reason, 'inUse');
+  s.clients.length = 0;                                   // the old tab freezes (its link is still up, it sends nothing)
+  const back = createGuest({ transport: s.hub.connect('A2'), name: 'Aino', key: 'test-key-0', now: () => s.hub.now }); s.clients.push(back);
+  for (let i = 0; i < 400 && back.status !== 'ready'; i++) { await s.run(1); await flush(); }
+  assert.equal(back.status, 'ready', 'the silent old connection was replaced (no 20 s wait)');
+  assert.equal(back.state.backpack.items[MAT_INDEX.coal], 4, 'with its slice');
+  assert.equal(s.host.guests.length, 1); assert.equal(s.host.guests[0].peer, 'A2');
+  a.step(null, STEP); s.hub.advance(100); a.step(null, STEP);
+  assert.equal(a.status, 'left'); assert.equal(a.reason, 'replaced', 'the old tab is told');
+  // kick: the key is banned, also from a new connection; another key still gets in
+  assert.equal(s.host.kick(back.pid), true);
+  await s.run(10);
+  assert.equal(back.reason, 'kick');
+  assert.deepEqual(s.host.banned(), ['test-key-0']);
+  const again = createGuest({ transport: s.hub.connect('A3'), name: 'Aino', key: 'test-key-0', now: () => s.hub.now });
+  const other = createGuest({ transport: s.hub.connect('O'), name: 'Olli', key: 'other-key-01', now: () => s.hub.now });
+  s.clients = [again, other];
+  for (let i = 0; i < 300 && (again.status === 'connecting' || other.status !== 'ready'); i++) { await s.run(1); await flush(); }
+  assert.equal(again.status, 'refused'); assert.equal(again.reason, 'kicked');
+  assert.equal(other.status, 'ready');
+});
+
+test('names: the host\'s name and "Isäntä" are reserved, duplicates get a number, bidi / zero-width characters are stripped', async () => {
+  assert.equal(cleanName('A\u202Eino\u200B\u2066'), 'Aino');
+  assert.equal(cleanName('\u200Bisäntä\uFEFF'), 'isäntä');
+  assert.equal(uniqueName('Aino', ['Aino']), 'Aino 2');
+  assert.equal(uniqueName('Aino', ['Aino', 'aino 2']), 'Aino 3');
+  assert.equal(uniqueName('Pitkänimipelaaja', ['pitkänimipelaaja']), 'Pitkänimipelaa 2');
+  const s = await session({ guests: 4, names: ['Isäntä', 'ILARI', 'Ai\u200Dno', 'Aino'] });
+  s.host.setMaxPlayers(4);
+  s.clients.pop();
+  const late = createGuest({ transport: s.hub.connect('L'), name: 'Aino', key: 'late-key-001', now: () => s.hub.now });
+  await s.ready();
+  s.clients.push(late); await s.ready();
+  const names = s.host.roster().map((r) => r[1]);
+  assert.deepEqual(names.slice(1).sort(), ['Aino', 'ILARI 2', 'Isäntä 2'], names.join(','));
+  assert.equal(names[0], 'Ilari');
+  assert.equal(late.status, 'refused', 'the cap (4 with the host)');
+});
+
+test('a big world: the welcome\'s terrain comes in pages under the size cap and builds the same mine; a lost page is asked for again', async () => {
+  const hub = createFakeHub({ latency: 20, seed: 3 });
+  const state = newGame(61), mine = await freshMine(61);
+  const rnd = mulberry32(9);
+  for (let y = 20; y < mine.h - 2; y++) for (let x = 2; x < mine.w - 2; x++) if (rnd() < 0.3) { mine.mat[y * mine.w + x] = 0; mine.den[y * mine.w + x] = 0; }
+  mine.changed.fill(1);
+  const htr = hub.connect('H'), send0 = htr.send; let sentPages = 0;
+  htr.send = (to, m) => (m.t === 'wd' && ++sentPages === 3 ? true : send0(to, m));
+  const host = createHost({ transport: htr, getState: () => state, getMine: () => mine, now: () => hub.now, pageChars: 20000 });
+  const gt = hub.connect('G'); let biggest = 0, pages = 0, welcomes = 0;
+  gt.onMessage((f, m) => { biggest = Math.max(biggest, JSON.stringify(m).length); if (m.t === 'wd') pages++; if (m.t === 'welcome') welcomes++; });
+  const c = createGuest({ transport: gt, name: 'Aino', key: 'aino-key-0001', now: () => hub.now });
+  // the third page of the first welcome is lost: the guest gives up on it after 5 s and asks again
+  for (let i = 0; i < 60 * 20 && c.status !== 'ready'; i++) {
+    host.step(null, STEP); c.step(null, STEP);
+    hub.advance(MS); await flush();
+  }
+  assert.equal(c.status, 'ready');
+  assert.ok(welcomes >= 2, 'the welcome came again after the lost page');
+  assert.ok(pages > 5, 'paged (' + pages + ')');
+  assert.ok(biggest < 200000, 'no message near the cap (' + biggest + ')');
+  for (let i = 0; i < 60; i++) { host.step(null, STEP, false); c.step(null, STEP); hub.advance(MS); await flush(); }
+  assert.equal(sameTerrain(mine, c.mine), null);
+});
+
+test('bookkeeping: rate buckets, waiting peers and re-join hints are pruned; a peer that never joins is disconnected after the deadline', async () => {
+  const hub = createFakeHub({ latency: 5 });
+  const state = newGame(3), mine = await freshMine(3);
+  const host = createHost({ transport: hub.connect('H'), getState: () => state, getMine: () => mine, now: () => hub.now, joinDeadlineMs: 3000 });
+  for (let i = 0; i < 50; i++) { const r = hub.connect('junk' + i); r.send('H', { t: 'in', ep: 1, s: 1, l: [] }); }
+  for (let i = 0; i < 10; i++) { host.step(null, STEP); hub.advance(MS); }
+  assert.ok(host.tracked.buckets >= 50 && host.tracked.waiting >= 50);
+  for (let i = 0; i < 60 * 70; i++) { host.step(null, STEP); hub.advance(MS); }
+  const tr = host.tracked;
+  assert.equal(tr.buckets, 0); assert.equal(tr.waiting, 0); assert.equal(tr.hinted, 0);
+  // a transport with disconnect(): the silent peer is cut at the deadline
+  const cut = [], L = new Set(), Lp = new Set();
+  const fake = { id: 'H', send() { return true; }, onMessage(fn) { L.add(fn); return () => L.delete(fn); }, onPeer(fn) { Lp.add(fn); return () => Lp.delete(fn); }, close() {}, disconnect: (p) => cut.push(p) };
+  let t = 0;
+  const h2 = createHost({ transport: fake, getState: () => state, getMine: () => mine, now: () => t, joinDeadlineMs: 3000 });
+  for (const fn of Lp) fn('silent', 'join');
+  for (let i = 0; i < 60 * 5; i++) { h2.step(null, STEP); t += MS; }
+  assert.deepEqual(cut, ['silent']);
+});
+
+test('a guest action runs with bus.actor = that guest (its toasts go to it, not to the host\'s screen)', async () => {
+  const s = await session({ guests: 1 });
+  await s.ready();
+  const c = s.clients[0];
+  let seen = 'unset';
+  bus.actor = null;
+  const r = runAction(s.state, s.mine, c.pid, 'drop', { get key() { seen = bus.actor; return 'nothing'; } });
+  assert.equal(r.ok, false);
+  assert.equal(seen, c.pid); assert.equal(bus.actor, null, 'restored afterwards');
 });
