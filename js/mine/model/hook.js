@@ -62,8 +62,7 @@ export function raycast(mine, ox, oy, dx, dy, maxLen) {
  * Let the hook go. The body keeps the swing's velocity exactly (Tarzan: the arc carries on in the air). `boost` (Space / release button, not when the
  * anchor vanished): a small upward kick on top, at least a jump of HOOK.boost x the jump speed, at most HOOK.vyCap x the jump speed upwards.
  */
-export function detachHook(mine, boost = false) {
-  const p = mine.player;
+export function detachHook(mine, boost = false, p = mine.player) {
   if (!p.hook) return false;
   const held = p.hook.taut && (p.hook.age || 0) >= HOOK_MIN_HOLD;   // a rope that never held the body (fire + Space spam) gives no kick
   p.hook = null;

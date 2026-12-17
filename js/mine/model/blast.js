@@ -14,6 +14,7 @@ import { mineLines } from './runtime6.js';
 import { canAfford, spend, costOf, inLevel, B_LADDER, B_PLATFORM, B_ROPE, B_SHAFT } from './build.js';
 import { ELEV } from './elevator.js';
 import { blastImpulse } from './physics.js';
+import { bodies, isMulti } from './players.js';
 import { flyTick, launchOf, predictArc, powerOf, THROW } from './throw.js';
 import { makeScratch, blastWave, gasFlood, gasReached, gasPressure } from './wave.js';
 import { toolGain } from '../../shop/data/upgrades.js';
@@ -73,6 +74,7 @@ export function placeCharge(mine, state, aim) {
   const c = { x: spot.x, y: spot.y, fuse: fuseTicks(), n: mine.chargeSeq };
   const nrm = deriveNormal(mine, c.x, c.y, spot.face);
   if (nrm) stickTo(mine, c, { cx: c.x, cy: c.y, nx: nrm.nx, ny: nrm.ny, x: c.x + 0.5 + nrm.nx * -0.5, y: c.y + 0.5 + nrm.ny * -0.5 });
+  if (isMulti(mine)) c.by = mine.player.id;      // the owner (multiplayer): the blast's minerals go to its backpack (runtime only, not in the delta)
   mine.charges.push(c);
   bus.emit('charge', { x: c.x + 0.5, y: c.y + 0.5 });
   return c;
@@ -125,6 +127,7 @@ export function throwCharge(mine, state, aim, ticks) {
   const L = launchOf(mine, aim, Math.max(0, Math.min(ticks | 0, Math.round(THROW.chargeT * 60))));
   const c = { x: 0, y: 0, fuse: fuseTicks(), n: mine.chargeSeq };
   setFlying(c, L.x, L.y, L.vx, L.vy);
+  if (isMulti(mine)) c.by = mine.player.id;      // the owner (multiplayer): the blast's minerals go to its backpack (runtime only, not in the delta)
   mine.charges.push(c);
   bus.emit('charge', { x: L.x, y: L.y });
   return c;
@@ -141,6 +144,7 @@ export function placeAtFeet(mine, state) {
   const c = { x, y, fuse: fuseTicks(), n: mine.chargeSeq };
   if (solidCell(mine, x, y + 1) || mine.build[Math.min(mine.h - 1, y + 1) * mine.w + x] === 2) stickTo(mine, c, { cx: x, cy: y, nx: 0, ny: -1, x: x + 0.5, y: y + 1 });
   else setFlying(c, x + 0.5, y + 0.5, 0, 0);
+  if (isMulti(mine)) c.by = mine.player.id;      // the owner (multiplayer): the blast's minerals go to its backpack (runtime only, not in the delta)
   mine.charges.push(c);
   bus.emit('charge', { x: c.x + 0.5, y: c.y + 0.5 });
   return c;
@@ -176,14 +180,14 @@ export function confinementInfo(mine, x, y) {
 /** Confinement H of a blast spot (the wave's holding factor): 0.9 in a drill hole .. 0.34 in the open. */
 export function confinement(mine, x, y) { return gasFlood(mine, x, y, waveParams(), scratch).H; }
 
-/** Advance every live charge by one sim tick: a flying one moves (and sticks at its first surface), a stuck one checks its anchor (dug away: it falls); a charge whose fuse reaches 0 blows. Returns the number of blasts this tick. */
-export function tickCharges(mine, state) {
+/** Advance every live charge by one sim tick (stateOf(c), multiplayer: the per-player state of the charge's owner, who gets its minerals): a flying one moves (and sticks at its first surface), a stuck one checks its anchor (dug away: it falls); a charge whose fuse reaches 0 blows. Returns the number of blasts this tick. */
+export function tickCharges(mine, state, stateOf = null) {
   mine.tick = (mine.tick || 0) + 1;
   const list = mine.charges;
   if (!list || !list.length) return 0;
   const due = [];
   for (const c of list.slice()) {
-    if (c.fly) { if (!flyCharge(mine, state, c)) continue; }
+    if (c.fly) { if (!flyCharge(mine, stateOf ? stateOf(c) : state, c)) continue; }
     else if (c.buried) {                                                          // a charge sand rolled over in flight: while the sand covers its cell it stays put; once the cell is air it hangs on a neighbouring face or falls
       if (mine.mat[c.y * mine.w + c.x] === 0) {
         delete c.buried; const nm = deriveNormal(mine, c.x, c.y);
@@ -199,7 +203,7 @@ export function tickCharges(mine, state) {
   for (const c of due) {                                                          // at most WV.maxPerTick blasts per tick (bounds the cost of one tick); the rest wait one tick
     if (!list.includes(c)) continue;                                              // a chained neighbour may have blown already: it is no longer in the list
     if (n >= WV.maxPerTick) { c.fuse = 1; continue; }
-    explode(mine, state, c); n++;
+    explode(mine, stateOf ? stateOf(c) : state, c); n++;
   }
   return n;
 }
@@ -272,7 +276,8 @@ export function explode(mine, state, c) {
   }
   // chain reaction: charges inside the radius go off a few ticks later (a visible ripple)
   for (const o of list) if (Math.hypot(o.x + 0.5 - ccx, o.y + 0.5 - ccy) <= r) o.fuse = Math.min(o.fuse, B.chain);
-  const knocked = blastImpulse(mine, ccx, ccy, r, H) > 0;
+  let knocked = false;
+  for (const p of bodies(mine)) if (blastImpulse(mine, ccx, ccy, r, H, p) > 0) knocked = true;   // every player in range is thrown
   bus.emit('blast', { x: ccx, y: ccy, r, n: cleared + rubble, rubble, knocked });
   return { cleared, rubble, structs, wood, trees, gains, knocked };
 }

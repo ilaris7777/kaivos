@@ -175,9 +175,9 @@ export function fogDug(mine, x, y) {
 /** Rays of a fan of length `len`: the base fan's angular density kept (48 rays at 28 cells, more for a longer Valokeila beam) so the far end leaves no wider gaps. */
 export const raysFor = (len) => Math.max(FOG.ray.n, Math.round(FOG.ray.n * len / FOG.ray.len));
 /** Per sim tick: the body radius when the player has moved a cell, and the lamp's ray fan every 6 ticks while moving or digging. len = the lamp's reach (Valokeila, chunk 10: 28-40 cells). */
-export function fogTick(mine, len = FOG.ray.len) {
+export function fogTick(mine, len = FOG.ray.len, p = mine.player, count = true) {
   const f = mine.fog; if (!f) return;
-  const p = mine.player; f.t++;
+  if (count) f.t++;                     // multiplayer: called once per player in that player's context (lcx / lcy / pend / last are swapped per player, model/players.js); the clock counts once
   const cx = Math.floor(p.x), cy = Math.floor(p.y);
   if (cx !== f.lcx || cy !== f.lcy) { f.lcx = cx; f.lcy = cy; f.pend = true; revealCircle(mine, p.x, p.y - 5, FOG.body); }
   if (f.pend && f.t - f.last >= FOG.ray.every) { f.pend = false; f.last = f.t; revealRays(mine, p.x, p.y - 5, raysFor(len), len); }

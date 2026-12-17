@@ -1,6 +1,6 @@
 // Connects the game to the sound engine: bus events -> sounds, the per-frame player observer (steps, landing, ladder, hook, hold-tool hum),
 // user-gesture unlock and page visibility. No simulation code is touched; every handler is wrapped so a sound can never break the game.
-import { bus } from '../bus.js';
+import { bus, remoteActor } from '../bus.js';
 import { MATERIALS } from '../../mine/data/materials.js';
 import { sfx } from './sfx.js';
 import { createObserver } from './observe.js';
@@ -56,7 +56,7 @@ export function initAudio({ getMine = () => null, getState = () => null } = {}) 
     bus.on('dig', safe((e) => { if (e.hold || e.wedge) return; P(digSound(tool, e.mat)); })),
     bus.on('wedge', safe((e) => P(e.phase === 'split' ? 'wedgeSplit' : 'wedgeTap', e))),
     bus.on('bounce', safe((e) => { if (!e.hold) P('bounce'); })),
-    bus.on('pickup', safe((e) => { const b = pickupBlip(e.mat, tool); if (b && gate(e.mat, b.id, HOLD(tool), nowS())) P(b.id, b); })),
+    bus.on('pickup', safe((e) => { if (remoteActor()) return; const b = pickupBlip(e.mat, tool); if (b && gate(e.mat, b.id, HOLD(tool), nowS())) P(b.id, b); })),
     bus.on('lode', safe(() => P('chime', { base: 740 }))),
     bus.on('treasure', safe(() => { P('chime', { base: 988 }); P('sell'); })),
     bus.on('gear', safe(() => P('upgrade'))),
@@ -65,7 +65,7 @@ export function initAudio({ getMine = () => null, getState = () => null } = {}) 
     bus.on('scan', safe(() => P('scan'))),
     bus.on('blast', safe((e) => { const m = getMine(), p = m && m.player; P('boom', { gain: blastGain(p ? Math.hypot(e.x - p.x, e.y - (p.y - 5)) : 0) }); })),
     bus.on('built', safe((e) => { if (!e.removed) P('build'); })),
-    bus.on('toast', safe((e) => { if (e && e.key === 'mine.backpackFull') P('full'); })),
+    bus.on('toast', safe((e) => { if (e && e.key === 'mine.backpackFull' && !remoteActor()) P('full'); })),
     bus.on('sfx', safe((e) => { uiSeq++; if (e && e.id) P(e.id, e); })),
   ];
   return {

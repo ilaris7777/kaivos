@@ -23,6 +23,8 @@ import { chestTier } from '../../map/model/quality.js';
 import { SCAN } from '../model/scanner.js';
 import { drawGlints } from './glint.js';
 import { beamLen } from '../../shop/data/upgrades.js';
+import { localPlayer } from '../model/players.js';
+import { playerCtx } from '../../shared/party.js';
 
 const hex = (c) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
 const mix = (c, k) => c.map(v => Math.max(0, Math.min(255, Math.round(v * k))));
@@ -294,7 +296,8 @@ export function createRenderer(canvas, mine) {
   }
 
   // ---- hero: pose from movement and digging; the tool is held in the right hand (behind the body when facing right)
-  function drawHero(state, p, camX, camY, s) {
+  /** rt: where the player's tool timing lives (the mine itself for the active / local player, body.rt for another player, see model/players.js). */
+  function drawHero(state, p, camX, camY, s, rt = mine) {
     const armUp = !!p.hook || p.hookFire > 0;                  // the hook arm is up: no tool in the hands
     const item = armUp ? null : state && state.player.hotbar[state.player.sel];
     const isCharge = item === 'dynamite';
@@ -302,7 +305,7 @@ export function createRenderer(canvas, mine) {
     const isTool = item === 'pickaxe' || item === 'shovel' || item === 'axe' || item === 'wedge';
     let pose = 'idle';
     if (isTool && p.swing > 0.09) pose = 'strike';
-    else if (isTool && mine.lastUse && (mine.digCd || 0) < 0.14) pose = 'windup';
+    else if (isTool && rt.lastUse && (rt.digCd || 0) < 0.14) pose = 'windup';
     let body = art.hero[pose === 'strike' ? 'strike' : pose === 'windup' ? 'windup' : 'idle'];
     if (pose === 'idle' && p.onGround && Math.abs(p.vx) > 1) {
       const f = reduced ? 0 : Math.floor(time / 0.11) & 3;
@@ -332,6 +335,20 @@ export function createRenderer(canvas, mine) {
     ctx.restore();
     if (armUp) drawHookArm(p, camX, camY, s);
     drawEnergy(state, p, camX, camY, s);
+  }
+
+  // Other players (multiplayer placeholder): a coloured tag with the player's name (body.name, else its id) over the head, and a tint bar at the feet.
+  const TAG_COL = ['#ffd75e', '#6ee0ff', '#ff8ad0', '#9dff7a'];
+  function drawNameTags(local, camX, camY, s) {
+    const fs = Math.max(9, Math.round(s * 2)); ctx.font = `bold ${fs}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    mine.players.forEach((q, i) => {
+      if (q === local) return;
+      const col = TAG_COL[i % TAG_COL.length], X = Math.round((q.x - camX) * s), Y = Math.round((q.y - 8 - camY) * s) - Math.round(1.5 * s);
+      ctx.fillStyle = col; ctx.fillRect(Math.round((q.x - 1.5 - camX) * s), Math.round((q.y - camY) * s), Math.round(3 * s), Math.max(2, Math.round(s / 2)));
+      const txt = String(q.name || q.id).slice(0, 16);
+      ctx.lineWidth = Math.max(2, Math.round(fs / 5)); ctx.strokeStyle = '#1c1424'; ctx.strokeText(txt, X, Y);
+      ctx.fillStyle = col; ctx.fillText(txt, X, Y);
+    });
   }
 
   // Heat (drill) and air (jackhammer) bar above the head, only while not at rest: heat > 0, air < full. Jam: the bar flashes red.
@@ -550,7 +567,7 @@ export function createRenderer(canvas, mine) {
     if (lean && leanPx !== cellPx) resize();     // zoom / cell size changed: pick the lean scale again
     const s = dpr * cellPx, cw = canvas.width, chh = canvas.height;
     const vw = canvas.clientWidth / cellPx, vh = canvas.clientHeight / cellPx;
-    const p = mine.player;
+    const p = localPlayer(mine);                   // the camera follows the local player (mine.localIndex; the single player)
 
     // camera follow (smooth), clamped to the world
     if (!cam.free) {
@@ -677,6 +694,8 @@ export function createRenderer(canvas, mine) {
     }
 
     drawElevator(camX, camY, s, vw);
+    const others = mine.players && mine.players.length > 1;
+    if (others) for (const q of mine.players) if (q !== p) { drawHero(playerCtx(state, q.id).state, q, camX, camY, s, q.rt || {}); drawHookRope(q, camX, camY, s); }   // the other players behind the local one
     drawHero(state, p, camX, camY, s);
     if (chestOwned && mine.elevator) drawCabinChest(mine.elevator, camX, camY, s);   // in front of the hero: he stands in the middle of the cabin and would hide it
     particles.draw(ctx, camX, camY, s);
@@ -690,6 +709,7 @@ export function createRenderer(canvas, mine) {
     drawThrowPreview(mine.throwPreview, camX, camY, s);
     drawHookFx(state, p, camX, camY, s);
     drawScan(state, p, camX, camY, s, vw, vh);
+    if (others) drawNameTags(p, camX, camY, s);    // over the darkness: friends are always findable
     if (flashT > 0) { ctx.globalAlpha = flashA * flashT / FLASH_S; ctx.fillStyle = '#fff3d0'; ctx.fillRect(0, 0, cw, chh); ctx.globalAlpha = 1; flashT = Math.max(0, flashT - dt); }
   }
 
@@ -781,6 +801,18 @@ export function createRenderer(canvas, mine) {
     ctx.restore();
   }
   function drawHookFx(state, p, camX, camY, s) {
+    drawHookRope(p, camX, camY, s);
+    const pv = mine.hookPreview;                           // aim ghost with the hook in hand: ring on the cell that would be caught, X where the rope falls short
+    if (pv) {
+      const cx = (pv.x - camX) * s, cy = (pv.y - camY) * s, k = Math.max(2, s * 0.9), pulse = reduced ? 1 : 0.8 + 0.2 * Math.sin(time * 8);
+      ctx.lineWidth = Math.max(2, s / 3);
+      if (pv.ok === null) { ctx.strokeStyle = 'rgba(28,20,36,0.8)'; ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); ctx.strokeStyle = 'rgba(200,200,210,0.9)'; ctx.lineWidth = Math.max(1, s / 5); ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); }   // unseen ground: neutral, tells nothing
+      else if (pv.ok) { ctx.strokeStyle = 'rgba(28,20,36,0.8)'; ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); ctx.strokeStyle = 'rgba(160,255,180,0.95)'; ctx.lineWidth = Math.max(1, s / 5); ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); }
+      else { ctx.strokeStyle = 'rgba(255,95,95,0.9)'; ctx.beginPath(); ctx.moveTo(cx - k, cy - k); ctx.lineTo(cx + k, cy + k); ctx.moveTo(cx + k, cy - k); ctx.lineTo(cx - k, cy + k); ctx.stroke(); }
+    }
+  }
+  /** A body's rope (hooked) or the fading flick of a missed shot. */
+  function drawHookRope(p, camX, camY, s) {
     const hk = p.hook, mis = p.hookMiss;
     if (hk) {
       const h = handOf(p), d = Math.hypot(hk.ax - h.hx, hk.ay - h.hy), slack = Math.max(0, hk.len - Math.hypot(p.x - hk.ax, p.y - 5 - hk.ay));
@@ -791,14 +823,6 @@ export function createRenderer(canvas, mine) {
       const x1 = h.hx + (mis.x1 - h.hx) * e, y1 = h.hy + (mis.y1 - h.hy) * e;
       drawRope(h.hx, h.hy, x1, y1, 0, 0.35 + 0.65 * k, s, camX, camY);
       drawHookHead(x1, y1, Math.atan2(mis.y1 - h.hy, mis.x1 - h.hx), 0.35 + 0.65 * k, s, camX, camY);
-    }
-    const pv = mine.hookPreview;                           // aim ghost with the hook in hand: ring on the cell that would be caught, X where the rope falls short
-    if (pv) {
-      const cx = (pv.x - camX) * s, cy = (pv.y - camY) * s, k = Math.max(2, s * 0.9), pulse = reduced ? 1 : 0.8 + 0.2 * Math.sin(time * 8);
-      ctx.lineWidth = Math.max(2, s / 3);
-      if (pv.ok === null) { ctx.strokeStyle = 'rgba(28,20,36,0.8)'; ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); ctx.strokeStyle = 'rgba(200,200,210,0.9)'; ctx.lineWidth = Math.max(1, s / 5); ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); }   // unseen ground: neutral, tells nothing
-      else if (pv.ok) { ctx.strokeStyle = 'rgba(28,20,36,0.8)'; ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); ctx.strokeStyle = 'rgba(160,255,180,0.95)'; ctx.lineWidth = Math.max(1, s / 5); ctx.beginPath(); ctx.arc(cx, cy, k * 1.5 * pulse, 0, 7); ctx.stroke(); }
-      else { ctx.strokeStyle = 'rgba(255,95,95,0.9)'; ctx.beginPath(); ctx.moveTo(cx - k, cy - k); ctx.lineTo(cx + k, cy + k); ctx.moveTo(cx + k, cy - k); ctx.lineTo(cx - k, cy + k); ctx.stroke(); }
     }
   }
 

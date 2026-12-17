@@ -31,6 +31,8 @@ import { bus } from '../../shared/bus.js';
 import { RECIPE_INDEX } from '../data/recipes.js';
 import { MAT_INDEX } from '../data/materials.js';
 import { isLevelMine } from '../data/level.js';
+import { initPlayers, isMulti, enterPlayer, leavePlayers, localPlayer, newBody } from './players.js';
+import { playerCtx, HOST_ID } from '../../shared/party.js';
 
 export { CH };
 const NO_BEACONS = Object.freeze([]);
@@ -70,9 +72,9 @@ function assemble(f, seed, boosts, meta = {}) {
     collect: f.hoard ? { to: 'storage', only: new Set(Object.keys(f.hoard.cells).map(Number)) } : null,   // a cache level: seeded minerals go straight to storage, host rock gives nothing (dig.js)
     fixedTemp: f.kind === 'hoard' ? HOARD_LEVEL.TEMP_C : null,   /* a cache level: 15 C everywhere (the heat and cold meters stay empty) */ vault: f.vault || null, entrance: f.entrance || null, deco: f.deco || null,
     halo: f.halo || null,   /* Alkemia: mineral index on the rock cells of the poor-ore halo (v6 mines with the line); runtime only, regenerated with the terrain */ lodes: f.lodes || null,     /* v6 mother lodes: [{ band, mat, rarity, x0, y0, x1, y1, n }]; band = the lode's id (state.mine.lodesSeen) */ surface: f.surface, trees: f.trees.map(t => ({ ...t })), shop: f.shop, chest: f.chest, treasure: f.treasure || null,
-    player: { x: 0, y: 0, vx: 0, vy: 0, onGround: false, climbing: false, facing: 1, dropT: 0, swing: 0 },
     cam: { x: 0, y: 0 }, beacons: [], elevator: null, elevTo: null, elevReq: [], charges: [], tick: 0, digCd: 0, buildCd: 0, lastUse: false, treesChanged: false, genMs: f.ms || 0,
   };
+  initPlayers(mine, newBody());              // mine.players = [the single player]; mine.player is the active player's body (model/players.js)
   initChunks(mine);
   if (wantsFog(mine)) createFog(mine);      // v6 home mines only (the level and older mines are fully visible)
   teleportToShop(mine);
@@ -200,33 +202,75 @@ export function treeTick(mine, dt) {
   }
 }
 
+/**
+ * Advance the mine by dt seconds (call at a fixed 60 Hz).
+ * Single player: updateMine(mine, state, input, dt, view): `input` is the frame of createInput().frame().
+ * Many players (model/players.js): `input` is an array (index = mine.players index) or a Map(player id -> input); a missing entry is an idle input.
+ * A single input object with several players drives the local player (the others idle). Each player is stepped in its own context with its own
+ * per-player state view (shared/party.js playerCtx); the team-wide parts (trees, elevator, charges, sand, glint) run once per tick.
+ */
 export function updateMine(mine, state, input, dt, view) {
-  const pl = state.player;
+  const ps = isMulti(mine) ? mine.players : null, n = ps ? ps.length : 1;
+  if (!ps && (Array.isArray(input) || input instanceof Map)) input = inputOf(input, [mine.player], 0, 0);   // the multi-input form with one player
   treeTick(mine, dt);
   attachMine(mine);                                    // sales act on the home mine (Lähde, chunk 6b)
   const lvl = isLevelMine(mine);                        // level scene: no beacons or elevator (the home mine's own live in state and stay untouched)
   const noBlast = BLAST_BANNED.has(mine.kind);          // and no explosives in the abandoned mine (rotten timbers); the event level allows them
-  mine.beacons = lvl ? NO_BEACONS : pl.beacons.placed;
-  if (input.hotbar != null && input.hotbar >= 0 && input.hotbar < pl.hotbar.length) pl.sel = input.hotbar;
-  const stunned = (mine.player.stun || 0) > 0, using = !!input.use && !stunned;     // a blast stuns for 1 s: no digging, placing or moving
-  mine.precise = !!input.precise;      // Shift held: dig exactly the aimed cell (findTarget skips the mineral assist)
-  // elevator: the cabin moves (and carries the rider) before the player's own physics. Inside the cabin up / down drive it and the jump is suppressed
-  // while it moves (a still cabin lets Space start climbing the rails, the way out); a call from outside was queued by callElevator.
+  mine.beacons = lvl ? NO_BEACONS : state.player.beacons.placed;   // the team's beacons (a guest slice holds the host's object)
+  let ins = null, sts = null;
+  if (ps) {
+    ins = new Array(n); sts = new Array(n);
+    for (let i = 0; i < n; i++) { ins[i] = inputOf(input, ps, i, mine.localIndex | 0); sts[i] = playerCtx(state, ps[i].id).state; }
+  }
+  // per player: hotbar pick, then the elevator requests. The elevator: the cabin moves (and carries the riders) before the players' own physics. Inside the
+  // cabin up / down drive it and the jump is suppressed while it moves (a still cabin lets Space start climbing the rails, the way out); a call from
+  // outside was queued by callElevator.
   mine.elevator = lvl ? null : state.mine.elevator || null;
-  updateElevator(mine, dt, gatherRequests(mine, stunned ? null : input), elevSpeedOf(state), callMulOf(state));   // the mine owner's Nopeus level (single player: the player's)
-  if (isRiding(mine)) {
+  let req = null;
+  for (let i = 0; i < n; i++) {
+    if (ps) enterPlayer(mine, i);
+    const inp = ps ? ins[i] : input, pl = ps ? sts[i].player : state.player;
+    if (inp.hotbar != null && inp.hotbar >= 0 && inp.hotbar < pl.hotbar.length) pl.sel = inp.hotbar;
+    const r = gatherRequests(mine, (mine.player.stun || 0) > 0 ? null : inp);
+    req = req ? req.concat(r) : r;
+  }
+  if (ps) bus.actor = null;                            // the cabin's toasts are everyone's
+  updateElevator(mine, dt, req, elevSpeedOf(state), callMulOf(state));   // the mine owner's Nopeus level (single player: the player's)
+  for (let i = 0; i < n; i++) {
+    if (ps) enterPlayer(mine, i);
+    stepPlayer(mine, ps ? sts[i] : state, ps ? ins[i] : input, dt, view, lvl, noBlast, i === 0);
+  }
+  if (ps) leavePlayers(mine);                          // back to the local player: previews, glint and the camera are the local player's
+  tickGlint(mine, ps ? playerCtx(state, mine.player.id).state : state);
+  tickCharges(mine, state, ps ? (c) => { bus.actor = c.by || HOST_ID; return playerCtx(state, c.by || HOST_ID).state; } : null);   // a blast pays its owner (and its popups are the owner's)
+  bus.actor = null;
+  sandStep(mine);
+}
+
+const IDLE = Object.freeze({ moveX: 0, moveY: 0, jump: false, crouch: false, use: false, aim: null, hotbar: null });
+function inputOf(input, ps, i, local) {
+  if (input instanceof Map) return input.get(ps[i].id) || IDLE;
+  if (Array.isArray(input)) return input[i] || IDLE;
+  return i === local && input ? input : IDLE;
+}
+
+/** One player's part of a tick, in that player's context (mine.player = its body, `state` = its per-player view). */
+function stepPlayer(mine, state, input, dt, view, lvl, noBlast, first) {
+  const pl = state.player, p = mine.player;
+  const stunned = (p.stun || 0) > 0, using = !!input.use && !stunned;     // a blast stuns for 1 s: no digging, placing or moving
+  mine.precise = !!input.precise;      // Shift held: dig exactly the aimed cell (findTarget skips the mineral assist)
+  if (isRiding(mine, p)) {
     if (!mine.elevRode) { mine.elevRode = true; bus.emit('toast', { key: 'mine.elevatorRide' }); }
     input = { ...input, moveY: 0, crouch: false, jump: !!input.jumpKey && !mine.elevMoving };
   }
-  updatePlayer(mine, state, input, dt);
-  exposureTick(mine, state, dt);             // temperature exposure (heat / cold meters) and magma contact; frozen behind menus because the sim returns early there
+  updatePlayer(mine, state, input, dt, p);
+  exposureTick(mine, state, dt, p);          // temperature exposure (heat / cold meters) and magma contact; frozen behind menus because the sim returns early there
 
   let aim = null;
   if (input.aim) aim = view && view.screenToWorld ? view.screenToWorld(input.aim.x, input.aim.y) : { x: input.aim.x, y: input.aim.y };
-  const p = mine.player;
   if (aim) { p.facing = aim.x >= p.x ? 1 : -1; p.aimAng = Math.atan2(aim.y - (p.y - 5), Math.abs(aim.x - p.x) || 1e-6); }   // aim angle for the hold-tool poses: + = down
   const item = pl.hotbar[pl.sel];
-  mine.buildCd = Math.max(0, mine.buildCd - dt);
+  mine.buildCd = Math.max(0, (mine.buildCd || 0) - dt);
   const usable = !!TOOLS[item] && ownsTool(state, item);
   const hookTool = usable && TOOLS[item].kind === 'hook';
   if (usable && TOOLS[item].wedge) wedgeUpdate(mine, state, TOOLS[item], aim, using, dt);   // Kiila ja lekka (chunk 12): splits fault blocks, else a weak crusher
@@ -282,11 +326,8 @@ export function updateMine(mine, state, input, dt, view) {
     else if (!r.ok && r.reason === 'cooldown') bus.emit('toast', { key: 'mine.scanCooldown', vars: { n: Math.ceil(r.left) } });
   }
   tickScan(mine, dt);
-  fogTick(mine, beamLen(state));
-  tickGlint(mine, state);
-  tickCharges(mine, state);
+  fogTick(mine, beamLen(state), p, first);   // every player's lamp reveals the shared fog
   mine.lastUse = !!input.use;
-  sandStep(mine);
 }
 
 /** Kimallus (6b deposit mechanic + the chunk-10 workshop line): the glinting cells near the player, refreshed every GLINT.every ticks; mine.glint = flat [x, y, mat, ...] for the renderer
@@ -303,38 +344,36 @@ export function tickGlint(mine, state) {
 
 export { nearElevator, callElevator };
 
-// ---- shop / chest / beacons
-export function nearShop(mine) {
+// ---- shop / chest / beacons. Each check takes the body to test (default mine.player = the local player outside updateMine): the shop serves the player standing at it.
+export function nearShop(mine, p = mine.player) {
   if (!mine.shop) return false;
-  const p = mine.player, cx = (mine.shop.x0 + mine.shop.x1) / 2;
+  const cx = (mine.shop.x0 + mine.shop.x1) / 2;
   return Math.abs(p.x - cx) < 14 && p.y <= mine.shop.y + 1.5 && p.y > mine.shop.y - 14;
 }
-export function nearChest(mine) {
+export function nearChest(mine, p = mine.player) {
   if (!mine.chest) return false;
-  const p = mine.player;
   return Math.abs(p.x - mine.chest.x) < 8 && Math.abs(p.y - mine.chest.y) < 6;
 }
 /** Museum zone (see museumSite): within 10 cells of its centre, standing on the ground in front of it. */
-export function nearMuseum(mine) {
+export function nearMuseum(mine, p = mine.player) {
   if (!mine.shop) return false;
-  const p = mine.player, s = mine.museumSite || (mine.museumSite = museumSite(mine));
+  const s = mine.museumSite || (mine.museumSite = museumSite(mine));
   return Math.abs(p.x - s.cx) < 10 && p.y <= s.low + 1.5 && p.y > s.y - 14;
 }
 /** Index of the placed beacon within 6 cells of the player, or -1. */
-export function nearBeacon(mine) {
-  const p = mine.player;
+export function nearBeacon(mine, p = mine.player) {
   for (let i = 0; i < mine.beacons.length; i++) {
     const b = mine.beacons[i];
     if (Math.abs(p.x - b.x) < 6 && Math.abs(p.y - (b.y + 1)) < 6) return i;
   }
   return -1;
 }
-function put(mine, x, y) {
-  const p = mine.player; p.x = x; p.y = y; p.vx = p.vy = 0; p.climbing = false; p.onGround = false; p.hook = null;
-  mine.cam.snap = true;
+function put(mine, x, y, p = mine.player) {
+  p.x = x; p.y = y; p.vx = p.vy = 0; p.climbing = false; p.onGround = false; p.hook = null;
+  if (p === localPlayer(mine)) mine.cam.snap = true;   // only the followed player's jump snaps the camera
 }
-export function teleportToShop(mine) { if (mine.entrance) put(mine, mine.entrance.x, mine.entrance.y); else put(mine, mine.shop.x1 + 2, mine.shop.y); }   // a level has no shop: its "home" spot is the entrance
-export function teleportToBeacon(mine, i) {
+export function teleportToShop(mine, p = mine.player) { if (mine.entrance) put(mine, mine.entrance.x, mine.entrance.y, p); else put(mine, mine.shop.x1 + 2, mine.shop.y, p); }   // a level has no shop: its "home" spot is the entrance
+export function teleportToBeacon(mine, i, p = mine.player) {
   const b = mine.beacons[i];
-  if (b) put(mine, b.x + 0.0, b.y + 1);   // stands in front of the beacon base
+  if (b) put(mine, b.x + 0.0, b.y + 1, p);   // stands in front of the beacon base
 }

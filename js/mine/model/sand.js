@@ -49,6 +49,12 @@ export function touch(mine, x0, y0, x1, y1) {
 }
 
 /** One simulation step of falling sand. Moves at most ~tuning.sandBudget cells per step. */
+/** Cell boxes [x0, x1, y0, y1, ...] of the bodies other than `skip` (the same box as the single player's below). */
+function bodyBoxes(ps, skip) {
+  const out = [];
+  for (const p of ps) if (p !== skip) out.push(Math.floor(p.x - 1.5), Math.floor(p.x + 1.5 - 1e-4), Math.floor(p.y - 8), Math.ceil(p.y) - 1);
+  return out;
+}
 export function sandStep(mine) {
   const { mat, den, build, prot, w, h } = mine;
   const flip = mine.step++ & 1, step = mine.step;
@@ -60,7 +66,13 @@ export function sandStep(mine) {
   const bx0 = pl ? Math.floor(pl.x - 1.5) : -9, bx1 = pl ? Math.floor(pl.x + 1.5 - 1e-4) : -9;
   const by0 = pl ? Math.floor(pl.y - 8) : -9, by1 = pl ? Math.ceil(pl.y) - 1 : -9;
   const el = mine.elevator, fy = el ? Math.floor(el.y) : -9, fx0 = el ? el.x - 2 : -9, fx1 = el ? el.x + 2 : -9;   // the cabin floor (one row, 5 columns) is an obstacle too
-  const inBody = (j) => { const jx = j % w, jy = (j / w) | 0; return (jx >= bx0 && jx <= bx1 && jy >= by0 && jy <= by1) || (jy === fy && jx >= fx0 && jx <= fx1); };
+  const others = mine.players && mine.players.length > 1 ? bodyBoxes(mine.players, pl) : null;   // multiplayer: every other player's body too
+  const inBody = (j) => {
+    const jx = j % w, jy = (j / w) | 0;
+    if ((jx >= bx0 && jx <= bx1 && jy >= by0 && jy <= by1) || (jy === fy && jx >= fx0 && jx <= fx1)) return true;
+    if (others) for (let b = 0; b < others.length; b += 4) if (jx >= others[b] && jx <= others[b + 1] && jy >= others[b + 2] && jy <= others[b + 3]) return true;
+    return false;
+  };
   for (let n = 0; n < list.length; n++) {
     const k = list[n];
     if (moves > tuning.sandBudget) { next.push(k); continue; }   // over budget: continue next step

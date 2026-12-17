@@ -1,7 +1,7 @@
 // HUD: money, backpack bar, depth, steps, hotbar, toasts, pickup popups, context button.
 import { h, setText } from '../../shared/dom.js';
 import { t } from '../../shared/i18n.js';
-import { bus } from '../../shared/bus.js';
+import { bus, remoteActor } from '../../shared/bus.js';
 import { MATERIALS, MAT_INDEX, ITEMS, RARITY_COLOR } from '../data/materials.js';
 import { TOOLS } from '../data/tools.js';
 import { RECIPE_INDEX } from '../data/recipes.js';
@@ -157,7 +157,7 @@ export function createHud(root, ctx) {
     while (toasts.children.length > 3) toasts.firstChild.remove();
     setTimeout(() => el.remove(), 2600);
   };
-  offs.push(bus.on('toast', addToast));
+  offs.push(bus.on('toast', (e) => { if (!remoteActor()) addToast(e); }));   // another player's toast is theirs (multiplayer)
   offs.push(bus.on('gear', (p) => { if (p && GEAR[p.kind]) addToast({ key: 'ui.toast.gear', vars: { name: t(GEAR[p.kind][p.tier - 1]) } }); }));   // a gear piece found in a chest (the map and the merchant show their own message)
   // first contact with a mother lode (v6): a big toast and a slow gold flash over the view (the flash is off with the reduced-motion setting)
   offs.push(bus.on('lode', (p) => {
@@ -213,8 +213,8 @@ export function createHud(root, ctx) {
     clearTimeout(e.timer);
     e.timer = setTimeout(() => { e.el.remove(); live.delete(key); log.prune(performance.now()); }, PICKUP_TTL_MS);
   };
-  offs.push(bus.on('pickup', (p) => { if (p && p.amount > 0) showPickup(p, p.amount, p.lost || 0); }));
-  offs.push(bus.on('pickupLost', (p) => { if (p && p.amount > 0) showPickup(p, 0, p.amount); }));
+  offs.push(bus.on('pickup', (p) => { if (p && p.amount > 0 && !remoteActor()) showPickup(p, p.amount, p.lost || 0); }));
+  offs.push(bus.on('pickupLost', (p) => { if (p && p.amount > 0 && !remoteActor()) showPickup(p, 0, p.amount); }));
 
   function layoutSlots() {
     const narrow = root.clientWidth < 10 * 48 + 24;

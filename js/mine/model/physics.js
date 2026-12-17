@@ -99,12 +99,11 @@ function moveY(mine, p, dy, dropping) {
 }
 
 /**
- * Advance the player by dt seconds. input: { moveX, moveY (negative = up), jump, crouch }.
+ * Advance one player's body `p` (default mine.player) by dt seconds. input: { moveX, moveY (negative = up), jump, crouch }.
  * Climbing: up/jump climbs, down/crouch descends on ladder/rope cells. Crouch on a platform drops through it.
  */
-export function updatePlayer(mine, state, input, dt) {
-  mine.player.touchPlay = !!input.touch;
-  const p = mine.player;
+export function updatePlayer(mine, state, input, dt, p = mine.player) {
+  p.touchPlay = !!input.touch;
   dt = Math.min(dt, 1 / 30);
   const stunned = p.stun > 0;               // knocked out by a blast: no input at all until it wears off, the body just slides
   if (stunned) { p.stun = Math.max(0, p.stun - dt); input = { ...input, moveX: 0, moveY: 0, jump: false, jumpKey: false, hookRelease: false, crouch: false, jumpHeld: false }; }
@@ -115,7 +114,7 @@ export function updatePlayer(mine, state, input, dt) {
   // hook: let go when the anchor is gone (no kick) or on the jump key / release button (small upward kick). W / up are reel keys while hooked: only `jumpKey` (Space) lets go.
   let letGo = false;                                // the hook was released by the jump key this frame: that press must not also buffer a jump
   if (p.hook && !anchorHolds(mine, p.hook)) p.hook = null;
-  else if (p.hook && (input.jumpKey || input.hookRelease)) { detachHook(mine, true); letGo = true; }
+  else if (p.hook && (input.jumpKey || input.hookRelease)) { detachHook(mine, true, p); letGo = true; }
   const hooked = !!p.hook;
   if (hooked) {                                     // reel: up / W shortens, down / S lengthens (up to the rope's longest)
     const h = p.hook;
@@ -292,8 +291,8 @@ function constrainHook(mine, p, max) {
  * and by confinement H (0.42 open .. 0.95 drill hole), cut to `los` when rock is in the line after the crush. An upward bias makes blasts lift; a grounded body always leaves the floor.
  * The hook stays attached (the rope and clampSwing handle the rest); a ladder / the cabin is let go. |v| is capped at tuning.blastVCap. Returns the impulse J (0 = out of range).
  */
-export function blastImpulse(mine, cx, cy, r, H) {
-  const I = TOOLS.dynamite.blast.impulse, p = mine.player;
+export function blastImpulse(mine, cx, cy, r, H, p = mine.player) {
+  const I = TOOLS.dynamite.blast.impulse;
   const ex = p.x, ey = p.y - 4, dx = ex - cx, dy = ey - cy, d = Math.hypot(dx, dy), Rk = I.rk * r;
   if (d > Rk) return 0;
   const f = d <= I.near ? 1 : Math.max(0, 1 - (d - I.near) / (Rk - I.near));
@@ -314,8 +313,8 @@ export function blastImpulse(mine, cx, cy, r, H) {
  * Magma knockback (the dynamite no longer uses this): a player within `range` cells of the blast centre is thrown away from it (`speed` cells/s at the centre, falling to 40 % at the edge,
  * plus a small hop) and stunned for `stun` s. No damage. Returns true when it hit.
  */
-export function knockPlayer(mine, cx, cy, range, speed, stun) {
-  const p = mine.player, dx = p.x - cx, dy = p.y - 4 - cy, d = Math.hypot(dx, dy);
+export function knockPlayer(mine, cx, cy, range, speed, stun, p = mine.player) {
+  const dx = p.x - cx, dy = p.y - 4 - cy, d = Math.hypot(dx, dy);
   if (d > range) return false;
   const k = speed * (1 - 0.6 * d / range), ux = d > 1e-6 ? dx / d : 0, uy = d > 1e-6 ? dy / d : -1;
   p.vx = ux * k; p.vy = Math.max(-tuning.maxFall, Math.min(tuning.maxFall, uy * k * 0.8 - 12));

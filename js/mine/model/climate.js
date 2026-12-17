@@ -141,10 +141,10 @@ function stepMeter(m, eff, dt) {
 /**
  * One sim tick of the exposure. The climate is sampled every HEAT.sampleTicks ticks (zone, local sources, the level 10 m below); the meters move every tick.
  * Sets on mine.player: heatE, coldE (0..1; bodyHeat = heatE alias), temp, hotLvl, coldLvl, effHot, effCold, climWarn, moveMul, toolMul, expJam ('heat' | 'cold' | null).
- * Magma touch: knockback and +0.3 on the hot meter. Pure on `mine.player` / `mine`; the only side effects are bus events.
+ * Magma touch: knockback and +0.3 on the hot meter. Pure on the body `p` / `mine`; the only side effects are bus events. The climate sample (mine.clim*)
+ * is the active player's (multiplayer: swapped per player by model/players.js enterPlayer, and p must be mine.player).
  */
-export function exposureTick(mine, state, dt) {
-  const p = mine.player;
+export function exposureTick(mine, state, dt, p = mine.player) {
   mine.climN = (mine.climN || 0) + 1;
   if (mine.climN >= HEAT.sampleTicks || mine.climSample === undefined) {
     mine.climN = 0; mine.climLocal = localOffset(mine); mine.climCool = coolNear(mine, state);
@@ -164,7 +164,7 @@ export function exposureTick(mine, state, dt) {
     const c = magmaContact(mine);
     if (c) {
       // climbing, hooked or flush with a floor / ceiling: heat and sparks only (no knock, stun or hook drop), so a ladder beside a magma column still works
-      if (!p.climbing && !p.hook && !c.flat) knockPlayer(mine, c.x + 0.5, c.y + 0.5, 6, HEAT.magmaKnock, HEAT.magmaStun);
+      if (!p.climbing && !p.hook && !c.flat) knockPlayer(mine, c.x + 0.5, c.y + 0.5, 6, HEAT.magmaKnock, HEAT.magmaStun, p);
       p.magmaCd = HEAT.magmaCd;
       heat += HEAT.magmaHeat;
       bus.emit('magma', { x: c.x + 0.5, y: c.y + 0.5 });

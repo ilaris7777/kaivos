@@ -69,6 +69,7 @@ teleportToShop(mine) ; teleportToBeacon(mine, i)
 createRenderer(canvas, mine) -> { draw(state, cam), resize(), invalidateAll() }
 ```
 Mine object (in memory, not saved directly): `{ w,h,mat,den,build,surface,shop,chest,trees, player:{x,y,vx,vy,onGround,climbing,facing}, cam:{x,y}, dirtyChunk:Uint8Array, active... }`.
+Multiplayer (M2, docs/moninpeli-rakenne.md): `mine.players[]` holds one body per player; `mine.player` is an accessor for the active player's body (the local player outside `updateMine`). `updateMine(mine, state, inputs[] | Map(id -> input), dt)` steps every player; per-player state = `playerCtx(state, id)` from `js/shared/party.js` (single player: `state.player` / `state.backpack` themselves).
 Events emitted by mine model: `bus.emit('pickup', {mat, amount})`, `('bounce', {x,y})`, `('toast', {key, vars})`, `('dig', {x,y,mat,s})` (for fx), `('built', {kind})`.
 Trees on surface: hitting a tree trunk with pickaxe 5 times gives 3 wood into backpack item `wood` (weight 1.2, price 1.4).
 Shop building and storage chest are drawn at fixed spots on the surface near x = W/2 (protected cells, cannot be dug).

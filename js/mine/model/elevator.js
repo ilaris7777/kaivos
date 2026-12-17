@@ -8,6 +8,7 @@
 import { bus } from '../../shared/bus.js';
 import { toolValue } from '../../shop/data/upgrades.js';
 import { perkValue } from '../../shop/data/perks.js';
+import { bodies } from './players.js';
 
 export const B_SHAFT = 5;
 export const ELEV = {
@@ -57,8 +58,8 @@ function solidRow(mine, el, r0, r1, down) {
 }
 
 /** Is the player standing on the cabin floor (feet on its top edge, over its span, not climbing / hooked / rising)? */
-export function isRiding(mine) {
-  const el = mine.elevator, p = mine.player;
+export function isRiding(mine, p = mine.player) {
+  const el = mine.elevator;
   return !!el && !!p && !p.climbing && !p.hook && overFloor(el, p.x) && Math.abs(p.y - el.y) <= 0.02 && p.vy >= -0.001;
 }
 
@@ -81,36 +82,39 @@ const clampY = (el, y) => Math.max(el.top, Math.min(el.bot, Math.round(y)));
  * One sub-step of the cabin by dy cells (|dy| <= ELEV.step). Stops at the shaft ends, at solid cells (rock, sand, gravel) in the 5 columns the floor
  * enters, and when the carried player's body (or a player the floor would run into) has no room. Returns { dy, stop: null | 'end' | 'terrain' | 'body' }.
  */
-function stepCabin(mine, el, dy, rider) {
-  const p = mine.player, down = dy > 0, old = el.y;
+function stepCabin(mine, el, dy, riders) {
+  const ps = bodies(mine), down = dy > 0, old = el.y;
   let ny = old + dy;
-  if (down ? ny >= el.bot : ny <= el.top) { ny = down ? el.bot : el.top; if (Math.abs(ny - old) < 1e-9) { el.y = ny; if (rider && overFloor(el, p.x)) p.y = ny; return { dy: 0, stop: 'end' }; } }   // snap onto the end exactly
+  if (down ? ny >= el.bot : ny <= el.top) { ny = down ? el.bot : el.top; if (Math.abs(ny - old) < 1e-9) { el.y = ny; for (let i = 0; i < ps.length; i++) if (riders[i] && overFloor(el, ps[i].x)) ps[i].y = ny; return { dy: 0, stop: 'end' }; } }   // snap onto the end exactly
   let stop = null;
   // terrain: only the rows the floor newly enters can stop it (a grain that landed on the floor does not trap it)
   const a0 = Math.floor(old + EPS), a1 = Math.ceil(old + 1 - EPS) - 1, b0 = Math.floor(ny + EPS), b1 = Math.ceil(ny + 1 - EPS) - 1;
   if (down && b1 > a1) { const r = solidRow(mine, el, a1 + 1, b1, true); if (r >= 0) { ny = r - 1; stop = 'terrain'; } }
   if (!down && b0 < a0) { const r = solidRow(mine, el, b0, a0 - 1, false); if (r >= 0) { ny = r + 1; stop = 'terrain'; } }
   if (stop && Math.abs(ny - old) < 1e-9) return { dy: 0, stop };
-  // the player: a rider (or a player the rising floor catches) is carried, its head needs room; a player below must not be squashed
-  const near = overFloor(el, p.x);
-  let carried = false;
-  if (near && rider) carried = true;
-  else if (near && !down && p.y > ny + 1e-9 && p.y <= old + 0.02) carried = true;    // the rising floor passes the feet of a player standing above it
-  if (carried) {
-    if (!bodyFree(mine, p.x, ny)) return { dy: 0, stop: 'body' };
-  } else if (near && down && p.y - PH >= old + 1 - 0.02 && ny + 1 > p.y - PH + 1e-9) {   // a player below the floor: the cabin stops with its floor on the head
-    ny = Math.min(ny, p.y - PH - 1); stop = 'body';
-    if (ny <= old + 1e-9) return { dy: 0, stop };
+  // the players: a rider (or a player the rising floor catches) is carried, its head needs room; a player below must not be squashed
+  let carried = null;
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i], near = overFloor(el, p.x);
+    let c = false;
+    if (near && riders[i]) c = true;
+    else if (near && !down && p.y > ny + 1e-9 && p.y <= old + 0.02) c = true;    // the rising floor passes the feet of a player standing above it
+    if (c) (carried || (carried = [])).push(p);
+    else if (near && down && p.y - PH >= old + 1 - 0.02 && ny + 1 > p.y - PH + 1e-9) {   // a player below the floor: the cabin stops with its floor on the head
+      ny = Math.min(ny, p.y - PH - 1); stop = 'body';
+      if (ny <= old + 1e-9) return { dy: 0, stop };
+    }
   }
+  if (carried) for (const p of carried) if (!bodyFree(mine, p.x, ny)) return { dy: 0, stop: 'body' };
   el.y = ny;
-  if (carried) { p.y = ny; p.vy = 0; p.onGround = true; p.hook = null; p.climbing = false; }   // a hook rope would stretch as the cabin leaves: let go
+  if (carried) for (const p of carried) { p.y = ny; p.vy = 0; p.onGround = true; p.hook = null; p.climbing = false; }   // a hook rope would stretch as the cabin leaves: let go
   return { dy: ny - old, stop };
 }
 
 /**
  * Advance the cabin by dt seconds. requests (applied in order): { type: 'drive', dir: -1 | 1 } moves up / down this tick (cancels a pending call),
  * { type: 'call', y } sends the cabin to cell row y (clamped to the shaft) and keeps going over the next ticks. Without a request a pending call continues.
- * State used: mine.elevator (saved), mine.elevTo (pending call, runtime), mine.player. Returns { moved, dir, stop } or null without an elevator.
+ * State used: mine.elevator (saved), mine.elevTo (pending call, runtime), every player body (model/players.js bodies: each rider is carried). Returns { moved, dir, stop } or null without an elevator.
  * speed = cells per second (ELEV.speed by default); the caller passes elevSpeedOf of the MINE OWNER (the cabin is host-owned, so its speed is the owner's level).
  */
 export function updateElevator(mine, dt, requests = [], speed = ELEV.speed, callMul = 1) {
@@ -131,12 +135,12 @@ export function updateElevator(mine, dt, requests = [], speed = ELEV.speed, call
     if (Math.abs(target - el.y) < 1e-6) { mine.elevTo = null; target = null; } else dir = target > el.y ? 1 : -1;
   }
   if (!dir) return { moved: 0, dir: 0, stop: null };
-  const rider = isRiding(mine);
+  const riders = bodies(mine).map((p) => isRiding(mine, p)), rider = riders.includes(true);
   let left = speed * (rider ? 1 : callMul) * dt, moved = 0, stop = null;   // Pikakutsu: an empty cabin (a call) moves callMul x faster; a rider never exceeds the line's own speed
   if (target != null) left = Math.min(left, Math.abs(target - el.y));
   while (left > 1e-9) {
     const step = Math.min(ELEV.step, left); left -= step;
-    const r = stepCabin(mine, el, dir * step, rider);
+    const r = stepCabin(mine, el, dir * step, riders);
     moved += r.dy;
     if (r.stop) { stop = r.stop; break; }
   }
@@ -170,19 +174,19 @@ export function gatherRequests(mine, input) {
 }
 
 /** Is the player at the shaft (not on the cabin) close enough to call it? */
-export function nearElevator(mine) {
-  const el = mine.elevator, p = mine.player;
-  if (!el || !p || isRiding(mine)) return false;
+export function nearElevator(mine, p = mine.player) {
+  const el = mine.elevator;
+  if (!el || !p || isRiding(mine, p)) return false;
   if (Math.abs(clampY(el, p.y) - el.y) < 0.05) return false;     // the cabin is already at the player's level
   return Math.abs(p.x - el.x) <= ELEV.callRange && p.y >= el.top - 3 && p.y <= el.bot + 3;
 }
 /** Distance in cells from the player to the shaft's span (for choosing the nearest interactable). */
-export function elevatorDistance(mine) { return Math.max(Math.abs(mine.player.x - mine.elevator.x) - ELEV.width / 2, 0); }
+export function elevatorDistance(mine, p = mine.player) { return Math.max(Math.abs(p.x - mine.elevator.x) - ELEV.width / 2, 0); }
 
 /** Queue a call to the player's floor. Returns true when the cabin was sent. */
-export function callElevator(mine) {
-  if (!nearElevator(mine)) return false;
-  const el = mine.elevator, y = clampY(el, mine.player.y);
+export function callElevator(mine, p = mine.player) {
+  if (!nearElevator(mine, p)) return false;
+  const el = mine.elevator, y = clampY(el, p.y);
   if (Math.abs(y - el.y) < 0.05) return false;           // already here
   (mine.elevReq || (mine.elevReq = [])).push({ type: 'call', y });
   return true;
