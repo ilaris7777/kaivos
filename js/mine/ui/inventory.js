@@ -46,13 +46,26 @@ export function openInventory(root, ctx) {
   let armed = null, armedAt = 0;
   const dropBtn = (i) => {
     const sure = armed === i.key && performance.now() - armedAt < 3000;
-    return h('button', { class: 'btn small drop' + (sure ? ' pink' : ''), type: 'button', text: t(sure ? 'ui.inv.dropSure' : 'ui.inv.drop'), title: t('ui.inv.dropTip', { name: t(i.name) }),
+    return h('button', { class: 'btn small drop' + (sure ? ' pink' : ''), type: 'button', 'data-key': i.key, text: t(sure ? 'ui.inv.dropSure' : 'ui.inv.drop'), title: t('ui.inv.dropTip', { name: t(i.name) }),
       'aria-label': t('ui.inv.dropTip', { name: t(i.name) }),
       onclick: () => {
-        if (dropNeedsConfirm(i.key, i.amount) && !sure) { armed = i.key; armedAt = performance.now(); }
-        else { dropItem(state, i.key); armed = null; }
-        sig = ''; render();
+        const now = performance.now(), stillSure = armed === i.key && now - armedAt < 3000;   // checked at click time, not when the button was built
+        if (dropNeedsConfirm(i.key, i.amount) && !stillSure) {
+          armed = i.key; armedAt = now;
+          setTimeout(() => { if (armed === i.key && performance.now() - armedAt >= 2990) { armed = null; refreshKeep(i.key); } }, 3000);
+        } else { dropItem(state, i.key); armed = null; }
+        refreshKeep(i.key);
       } });
+  };
+  // Re-render and keep keyboard focus on the same row's drop button (or the next drop button when the row is gone).
+  const refreshKeep = (key) => {
+    const btns = [...body.querySelectorAll('button.drop')], idx = btns.findIndex((b) => b.dataset.key === key);
+    const hadFocus = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.key === key;
+    sig = ''; render();
+    if (!hadFocus) return;
+    const after = [...body.querySelectorAll('button.drop')];
+    const target = after.find((b) => b.dataset.key === key) || after[Math.min(Math.max(idx, 0), after.length - 1)];
+    if (target) target.focus({ preventScroll: true });
   };
   const col = (title, items, drop = false) => {
     const list = listItems(items);

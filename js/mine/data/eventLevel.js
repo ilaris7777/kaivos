@@ -1,5 +1,5 @@
 // Event level (phase 5, chunk 11): the small level of a rotating map event (map/data/events.js). Pure data.
-// EVENT_GEN_VERSION pins what generateEvent() produces for (seed, theme, tier): the level is never saved, so the same event must always give the same level
+// EVENT_GEN_VERSION pins what generateEvent() produces for (seed, theme, tier, scale): the level is never saved, so the same event must always give the same level
 // (the prize, the vein layout, tests). Change the layout only behind a new version.
 export const EVENT_GEN_VERSION = 1;
 export const EVENT_LEVEL = {

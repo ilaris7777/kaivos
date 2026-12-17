@@ -21,7 +21,8 @@ export const EVENT = {
 };
 /** The size of the events of a time slot (EVENT.RAMP): theme value and prize money multiplier, 1 from slot RAMP.length on. */
 export function eventScale(slot) {
-  const R = EVENT.RAMP || [], s = Math.max(0, Math.floor(Number(slot) || 0));
+  if (!Number.isFinite(Number(slot)) || slot === null || slot === '') return 1;   // unknown slot: full size, never silently the smallest
+  const R = EVENT.RAMP || [], s = Math.max(0, Math.floor(Number(slot)));
   return s < R.length ? R[s] : 1;
 }
 

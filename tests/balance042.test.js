@@ -23,7 +23,7 @@ test('0.42: no save version change, event generator version unchanged (scale 1 =
 test('event ramp: slots 0-2 (the first hour of play) are smaller, slot 3 on is full size; the ramp only grows', () => {
   assert.deepEqual(EVENT.RAMP, [0.25, 0.4, 0.6]);
   assert.deepEqual([0, 1, 2, 3, 4, 9].map(eventScale), [0.25, 0.4, 0.6, 1, 1, 1]);
-  assert.equal(eventScale(-3), 0.25); assert.equal(eventScale('x'), 0.25);
+  assert.equal(eventScale(-3), 0.25); assert.equal(eventScale('x'), 1); assert.equal(eventScale(undefined), 1);
   for (let s = 1; s < 6; s++) assert.ok(eventScale(s) >= eventScale(s - 1));
 });
 
@@ -89,4 +89,10 @@ test('Pudota: drops a whole stack or a part; never below zero; unknown keys drop
   assert.equal(dropNeedsConfirm(MAT_INDEX.coal, 2), false, '9 $ of coal: at once');
   assert.equal(dropNeedsConfirm('rope', 1), false);
   for (const k of ['ui.inv.drop', 'ui.inv.dropSure', 'ui.inv.dropTip', 'map.event.card.small']) assert.notEqual(t(k, { name: 'x' }), k);
+});
+
+test('0.42 review: dynamite always asks before dropping', async () => {
+  const { dropNeedsConfirm } = await import('../js/mine/model/backpack.js');
+  assert.equal(dropNeedsConfirm('dynamite', 1), true);
+  assert.equal(dropNeedsConfirm('dynamite', 0), false);
 });

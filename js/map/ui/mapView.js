@@ -439,7 +439,7 @@ export function openMap(root, ctx) {
       card.appendChild(ln);
       card.appendChild(el('div', '', t('map.event.card.mats', { list: K.mats.map((m) => matName(MATERIALS.findIndex((x) => x.id === m.id))).join(', '), p: Math.round(evHere.bonus * 100) })));
       card.appendChild(el('div', '', t('map.event.card.left', { t: mmssMs(timeLeft(state, evHere)) })));
-      if (eventScale(evHere.slot) < 1) card.appendChild(el('div', 'note', t('map.event.card.small', { p: Math.round(eventScale(evHere.slot) * 100) })));
+      if (!rec && eventScale(evHere.slot) < 1) card.appendChild(el('div', 'note', t('map.event.card.small', { p: Math.round(eventScale(evHere.slot) * 100) })));
       if (rec) card.appendChild(el('div', 'note', t(rec.prize ? 'map.event.card.doneprize' : 'map.event.card.done')));
       else {
         const ce = canEnterEvent(state, p.q, p.r);

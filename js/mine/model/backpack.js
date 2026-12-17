@@ -73,6 +73,7 @@ export const DROP_CONFIRM_VALUE = 50;
 export function dropNeedsConfirm(key, amount) {
   const id = Number(key);
   if (Number.isInteger(id) && FILLER.has(id)) return false;
+  if (key === 'dynamite') return amount > 0;   // bought in the shop (sell price 0), always worth a second press
   const price = Number.isInteger(id) ? ((MATERIALS[id] && MATERIALS[id].price) || 0) : ((ITEMS[key] && ITEMS[key].price) || 0);
   return amount * price >= DROP_CONFIRM_VALUE;
 }
