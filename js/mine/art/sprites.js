@@ -63,6 +63,11 @@ export const AXE = [
   '......KKKK..', '.....KmMMMK.', '....KmMMMDDK', '...KwKMMMDK.', '...KwWKMDK..', '..KwWK.KK...',
   '..KwWK......', '.KwWK.......', '.KwK........', 'KwWK........', 'KwK.........', 'KK..........',
 ];
+// Sledge (Kiila ja lekka, chunk 12): a short handle and a heavy square steel head, held like the axe; a steel wedge sits on the head's back.
+export const SLEDGE = [
+  '.....KKKKK..', '....KMMMMDK.', '...KKMMMMmK.', '..KwKmMMmmK.', '..KwWKKKKKK.', '..KwWK.KDK..',
+  '.KwWK...K...', '.KwWK.......', '.KwK........', 'KwWK........', 'KwK.........', 'KK..........',
+];
 // Hold tools. Own palette: every part has its own dark outline (yellow drill body Q, steel bit X, orange jackhammer N, grips + glove K), a lit top edge
 // (L / P / M) and a bright tip texel (B). The drill (12x12) points right and the jackhammer (8x16) points down; the other aim poses are rotations / flips.
 export const HOLD_PAL = {
@@ -121,6 +126,11 @@ export const TOOL_POSE = {
     idle: { rows: AXE, x: 17, y: 9 },
     windup: { rows: flipH(AXE), x: -5, y: -3, glove: { x: 5, y: 7 } },
     strike: { rows: rotCW(AXE), x: 16, y: 19 },
+  },
+  wedge: {
+    idle: { rows: SLEDGE, x: 17, y: 9 },
+    windup: { rows: flipH(SLEDGE), x: -5, y: -3, glove: { x: 5, y: 7 } },
+    strike: { rows: rotCW(SLEDGE), x: 16, y: 19 },
   },
   shovel: {
     idle: { rows: SHOVEL, x: 11, y: 19 },

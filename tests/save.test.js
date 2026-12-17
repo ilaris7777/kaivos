@@ -12,7 +12,7 @@ test('newGame has the contract shape', () => {
   assert.deepEqual(s.settings, { cellPx: 4, zoom: 200, bindings: null, reducedMotion: false, smartAim: true, mineralAim: true, resolution: 'auto', fpsCap: 0 });
   assert.deepEqual(s.player.hotbar, ['pickaxe', 'shovel', 'axe', 'ladder', 'platform', 'rope', 'beacon', null, null, null]);
   assert.equal(s.player.hotbar.length, 10); assert.equal(s.player.sel, 0);
-  assert.deepEqual(s.player.upgrades, { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, diamondTip: 0, glint: 0, beam: 0 });
+  assert.deepEqual(s.player.upgrades, { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, wedgeDepth: 0, swingPower: 0, diamondTip: 0, glint: 0, beam: 0 });
   assert.deepEqual(s.player.beacons, { owned: 0, placed: [] });
   assert.deepEqual(s.backpack, { items: {} }); assert.deepEqual(s.storage, { items: { wood: 10, rope: 0 } });
   assert.deepEqual(s.map, { version: 1, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], events: {}, hoards: {} });
@@ -25,7 +25,7 @@ test('newGame has the contract shape', () => {
 
 test('migrate passes v1 through and fills missing keys', () => {
   const s = newGame(5); s.money = 99;
-  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 24);
+  assert.equal(migrations.length, SAVE_VERSION - 1); assert.equal(SAVE_VERSION, 25);
   const out = migrate({ v: 1, state: s, mineDelta: null });
   assert.equal(out.money, 99); assert.equal(out.v, SAVE_VERSION);
   const partial = JSON.parse(JSON.stringify(s)); delete partial.stats; delete partial.settings.smartAim;

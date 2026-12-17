@@ -14,6 +14,7 @@ import { digUpdate, aimPreview, energyTick, flushPickups, TREE_REGROW } from './
 import { placeAimed, planAimed } from './build.js';
 import { placeCharge, placeAtFeet, throwCharge, previewThrow, previewCharge, tickCharges, chargesDelta, restoreCharges } from './blast.js';
 import { fireHook, previewHook, tickHookFx } from './hook.js';
+import { wedgeUpdate, wedgePreview } from './wedge.js';
 import { tryScan, tickScan } from './scanner.js';
 import { mineLines } from './runtime6.js';
 import { glintCellsR, glintRanges, GLINT } from './glint.js';
@@ -81,14 +82,16 @@ function assemble(f, seed, boosts, meta = {}) {
 /** Generate a mine. Tries a module Worker, falls back to the main thread. */
 /** Level generators by mine kind (a level has its own size and no boosts; the worker dispatches the same way). */
 export const LEVEL_GEN = { abandoned: generateAbandoned, event: generateEvent, hoard: generateHoard };
-export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier, plan }) {
+export async function createMine({ seed, boosts = {}, w = MINE_W, h = MINE_H, unlocked, genVersion, biome, features, chamber, kind, dev6, zones, deposits, theme, tier, plan, faults = false }) {
   const lvl = !!LEVEL_GEN[kind];
   const args = kind === 'abandoned' ? { kind, seed, biome } : kind === 'event' ? { kind, seed, theme, tier } : kind === 'hoard' ? { kind, seed, tier, plan } : { seed, w, h, boosts, unlocked, genVersion, biome, features, chamber, dev6, zones, deposits };   // a level has its own size (data/level.js, data/eventLevel.js) and no boosts
   let f;
   if (typeof Worker !== 'undefined') { try { f = await fromWorker(args); } catch (e) { f = null; } }
   if (!f) { const t0 = Date.now(); f = lvl ? LEVEL_GEN[kind](args) : generate(args); f.ms = Date.now() - t0; }
   const rows = !lvl && genVersion >= 6;     // row-local generator: the mine can be deepened in place
-  return assemble(f, seed, boosts, { genVersion: lvl ? 5 : genVersion, genOpts: rows ? { seed: seed >>> 0, genVersion, boosts, unlocked, biome: f.biome, dev6: true, zones: f.zones || undefined, deposits: deposits || undefined, features: features || undefined } : null });
+  const mine = assemble(f, seed, boosts, { genVersion: lvl ? 5 : genVersion, genOpts: rows ? { seed: seed >>> 0, genVersion, boosts, unlocked, biome: f.biome, dev6: true, zones: f.zones || undefined, deposits: deposits || undefined, features: features || undefined } : null });
+  mine.faults = !lvl && faults === true;   // fault seams (chunk 12): an overlay pinned per mine (state.mine.faults), the home mine only; the terrain is generated the same either way
+  return mine;
 }
 
 /** Can this mine grow in place (generator v6 dev / later v6 mines)? Older mines are regenerated and their delta re-applied. */
@@ -109,6 +112,7 @@ export function deepen(mine, newH) {
   mine.lodes = lodesFor(mine.genOpts.seed, w, newH, newH - BEDROCK_ROWS, mine.genOpts.unlocked ? new Set(mine.genOpts.unlocked.map(Number)) : null, DEPTH6, guaranteedLodes(mine.genOpts.seed, w, mine.genOpts.deposits, DEPTH6, mine.genOpts.unlocked ? new Set(mine.genOpts.unlocked.map(Number)) : null).concat(mine.genOpts.structures === false ? [] : coreLodes(mine.genOpts.seed, w, mine.genOpts.zones, zoneVer(mine.genOpts.genVersion), newH - BEDROCK_ROWS)));   // lodes the deeper floor now reaches (+ the meteorite cores of crater zones)
   mine.genMs = Date.now() - t0;
   growChunks(mine, keep);
+  if (mine.faultCache) mine.faultCache.clear();   // fault bitsets of the old bottom chunks stopped at the old floor
   growFog(mine);
   return true;
 }
@@ -222,7 +226,8 @@ export function updateMine(mine, state, input, dt, view) {
   mine.buildCd = Math.max(0, mine.buildCd - dt);
   const usable = !!TOOLS[item] && ownsTool(state, item);
   const hookTool = usable && TOOLS[item].kind === 'hook';
-  if (usable) digUpdate(mine, state, item, aim, using, dt);
+  if (usable && TOOLS[item].wedge) wedgeUpdate(mine, state, TOOLS[item], aim, using, dt);   // Kiila ja lekka (chunk 12): splits fault blocks, else a weak crusher
+  else if (usable) digUpdate(mine, state, item, aim, using, dt);
   else {
     p.holding = false; energyTick(mine, state, null, false, dt);     // heat cools and the air tank refills with another item selected
     if (mine.pend && mine.pend.size) flushPickups(mine);
@@ -233,7 +238,7 @@ export function updateMine(mine, state, input, dt, view) {
     }
   }
   // aim preview: the cells the next hit would touch (drawn by the renderer); after the hit so it shows the new state
-  mine.aimPreview = usable && aim && !hookTool ? aimPreview(mine, state, item, aim) : null;
+  mine.aimPreview = usable && aim && !hookTool ? (TOOLS[item].wedge ? wedgePreview(mine, state, TOOLS[item], aim) : aimPreview(mine, state, item, aim)) : null;
   mine.buildPreview = RECIPE_INDEX[item] && aim && !(lvl && LEVEL_BANNED.has(item)) ? (item === 'elevator' ? planElevator(mine, state, aim) : planAimed(mine, state, item, aim)) : null;   // ghost of the next build
   // charges (B1): hold the button / push the right stick out to charge a throw (counted in sim ticks), release throws toward the aim; a tap shorter than tapT is a short lob.
   // Shift + press = precise placement on the aimed face, Crouch + press = a stick at the feet, the right mouse button cancels a charge (and then does not fire the hook).

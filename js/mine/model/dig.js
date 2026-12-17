@@ -195,7 +195,7 @@ function rayTarget(mine, state, tool, ax, ay, halfW) {
   return null;
 }
 
-function toastTooHard(x, y, hold) {
+export function toastTooHard(x, y, hold) {
   bus.emit('bounce', { x, y, hold: !!hold });
   const now = Date.now();
   if (now - lastTooHard > 1500) { lastTooHard = now; bus.emit('toast', { key: 'mine.tooHard' }); }

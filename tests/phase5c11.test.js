@@ -37,20 +37,20 @@ function onEvent(seed = 42, code = 1, ms = 60000) {
 }
 
 test('save v23: SAVE_VERSION, the chain, newGame has map.events, GEN_VERSION is untouched', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23); assert.equal(GEN_VERSION, 7); assert.equal(EVENT_GEN_VERSION, 1);
+  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24); assert.equal(GEN_VERSION, 7); assert.equal(EVENT_GEN_VERSION, 1);
   assert.deepEqual(newGame(5).map.events, {}); assert.equal(newGame(5).level, null);
 });
 
 test('migration v22 -> v23: map.events = {}, nothing else changes; junk records are dropped; a round trip is stable', () => {
   const s22 = json(newGame(9)); s22.v = 22; delete s22.map.events; s22.money = 321; s22.map.claims = [{ q: 2, r: 0, mat: 4, w: 1, tier: 1, affixes: [] }];
   const out = migrate({ v: 22, state: s22 });
-  assert.equal(out.v, 24); assert.deepEqual(out.map.events, {}); assert.equal(out.money, 321); assert.equal(out.map.claims.length, 1);
+  assert.equal(out.v, 25); assert.deepEqual(out.map.events, {}); assert.equal(out.money, 321); assert.equal(out.map.claims.length, 1);
   const bad = json(out); bad.map.events = { '3.0': { visited: true, prize: true }, '4.1': { prize: 'x' }, 'x.0': {}, '5.7': {}, '6.0': null, '-1.0': {} };
   const ob = migrate({ v: 23, state: bad });
   assert.deepEqual(ob.map.events, { '3.0': { visited: true, prize: true }, '4.1': { visited: true, prize: false } });
   assert.deepEqual(migrate({ v: 23, state: json(ob) }), ob);
   assert.deepEqual(sanitizeEvents([1, 2]), {}); assert.deepEqual(sanitizeEvents(null), {});
-  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 24); assert.deepEqual(v1.map.events, {});
+  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 25); assert.deepEqual(v1.map.events, {});
 });
 
 test('events are deterministic per slot: same (seed, slot) -> same events; 1-2 per slot, 15-25 min, tiers from the table (+1 on up slots), never more than 2 at once', () => {

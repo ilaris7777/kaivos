@@ -70,6 +70,11 @@ export const TOOL_LINES = {
   hookLen:     { name: 'up.hookLen',     tool: 'hook',       maxLevel: 10, base: 150,  per: 0.15, main: 'copper', n0: 30, tail: { money: 1000, growth: 1.30 } },   // rope 8 m + 1.2 m per level (20 m at level 10)
   scanRange:   { name: 'up.scanRange',   tool: 'scanner',    maxLevel: 10, fresh: true, base: 400,  growth: 1.3 },    // range 12 m + 0.8 m / lvl, cooldown 10 s - 0.4 s / lvl (20 m / 6 s at 10)
   elevSpeed:   { name: 'up.elevSpeed',   tool: 'elevator',   maxLevel: 10, fresh: true, base: 1200, growth: 1.3 },   // cabin 5 m/s + 0.5 m/s / lvl (10 m/s at 10)
+  // Kiila ja lekka (phase 5 chunk 12): two short tool lines like the dynamite's. Levels 1-5 on the old tool-line formula (one Uncommon mineral each, quartz / tin: no other tool line's),
+  // 6-15 the key-slot ladder (STEPS / BULK below). wedgeDepth = the biggest block a split may free (40 cells + 4 / lvl to 5, +2 after: 80 at 15, the plan's cap; zone blocks are 12 / 34 / 61 cells at q10 / 50 / 90);
+  // swingPower = the sledge's power line, x(1 + 0.08 eff) like drillBlade: the crusher's strength and the split's strength against hard deep rock.
+  wedgeDepth:  { name: 'up.wedgeDepth',  tool: 'wedge',      maxLevel: 15, base: 250,  per: 4,    main: 'quartz', n0: 30, tail: { money: 1600, growth: 1.16 } },
+  swingPower:  { name: 'up.swingPower',  tool: 'wedge',      maxLevel: 15, base: 250,  per: 0.08, main: 'tin',    n0: 30, tail: { money: 1600, growth: 1.16 } },
 };
 /** First level whose purchase uses the new (key slot) formula: 15 for the main lines, 5 for the tool lines, 0 for the two new lines. */
 export const slotStart = (line) => (LINES[line] ? MAX_LEVEL : TOOL_LINES[line] && TOOL_LINES[line].fresh ? 0 : 5);
@@ -93,6 +98,8 @@ export function toolValue(line, level) {
     case 'scanRange': return { range: 12 + 0.8 * l, cooldown: 10 - 0.4 * l };
     case 'elevSpeed': return 5 + 0.5 * l;
     case 'drillBlade': return 1 + 0.08 * effLevel(l);
+    case 'wedgeDepth': return 40 + 4 * a + 2 * b;
+    case 'swingPower': return 1 + 0.08 * effLevel(l);
   }
   return null;
 }
@@ -108,6 +115,7 @@ export function toolEffectOf(line, level) {
   if (line === 'hookLen') return { unit: 'pct', value: 100 * toolValue(line, l) / 8 };
   if (line === 'blastYield') return { unit: 'pct', value: 100 * toolValue(line, l) };
   if (line === 'drillCool') return { unit: 'pct', value: 100 * toolValue(line, l) };
+  if (line === 'wedgeDepth') return { unit: 'cells', value: toolValue(line, l) };
   return { unit: 'pct', value: 100 * toolValue(line, l) };
 }
 
@@ -140,6 +148,9 @@ export const STEPS = {
   hookLen:     [SE(2, 'silver', 300)],
   scanRange:   [S(1, 'quartz', 72, 'early'), SE(2, 'amethyst', 300)],
   elevSpeed:   [S(1, 'lead', 100, 'early'), SE(2, 'malachite', 300)],   // lead = counterweight; iron / tin / silver stay free for the elevator kit and the elevator chest
+  // the wedge lines: no other tool line has the same primary (or bulk) in the same band
+  wedgeDepth:  [SE(2, 'fossil', 300), S(4, 'fluorite', 480)],           // splitting rock along its seams: the fossils it frees, then fluorite (the mineral with a perfect cleavage)
+  swingPower:  [SE(2, 'amber', 300), S(4, 'gold', 480)],                // the sledge: an amber-inlaid haft, then a gold-banded head
 };
 /** Bulk mineral per line and band (the 'early' bands of the new lines have none: today's tiers 1-2 already eat the Common stone then). Spread so one band's lines dig different rocks. */
 export const BULK = {
@@ -150,6 +161,7 @@ export const BULK = {
   drillBlade:  ['tin', 'iron', 'lead', 'zinc', 'iron', 'copper', 'basalt', 'ember', 'ember'],
   drillCool: ['lead', 'copper'], hammerTank: ['zinc', 'iron', 'lead', 'basalt'], hammerWidth: ['slate', 'soapstone'], blastRadius: ['iron', 'zinc'], blastYield: ['copper', 'lead'],
   hookLen: ['copper'], scanRange: ['chalk', 'tin'], elevSpeed: ['gravel', 'copper'],
+  wedgeDepth: ['schist', 'limestone'], swingPower: ['granite', 'chalk'],
 };
 
 // ---- Mestaripaja (master workshop) lines, phase 5 chunk 10. Each claimed workshop on the map unlocks the NEXT line in WORKSHOP_ORDER (fixed order, one per workshop).

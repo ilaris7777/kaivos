@@ -154,4 +154,6 @@ export default {
   'mine.hoard.recordNew': 'Uusi ennätys! Paras kätkö: {v} $',
   'mine.hoard.inStorage': 'Saalis on kotivaraston arkussa. Kotikaivos odottaa ennallaan.',
   'mine.hoard.back': 'Takaisin kartalle',
+  'mine.wedge.tooBig': 'Lohkare on liian suuri irrotettavaksi (yli {n} ruutua)',
+  'mine.wedge.noFaults': 'Tässä kaivoksessa ei ole siirrossaumoja: kiila murskaa vain heikosti. Saumat tulevat uusiin kaivoksiin.',
 };

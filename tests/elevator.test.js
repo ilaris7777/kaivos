@@ -343,12 +343,12 @@ test('refund: "Uusi kaivos" gives the kit money back (not iron / copper), togeth
 });
 
 test('save: v12 -> v13 migration, the cabin y round-trips, bad data is dropped, restore checks the rails', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23);
+  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
   assert.deepEqual(newGame(5).player.elevator, { owned: 0, chest: 0 }); assert.equal(newGame(5).mine.elevator, null);
   const old = newGame(7); old.v = 12; delete old.player.elevator; delete old.mine.elevator; old.money = 321;
   const out = migrate({ v: 12, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 24); assert.deepEqual(out.player.elevator, { owned: 0, chest: 0 }); assert.equal(out.mine.elevator, null); assert.equal(out.money, 321);
-  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 24);
+  assert.equal(out.v, 25); assert.deepEqual(out.player.elevator, { owned: 0, chest: 0 }); assert.equal(out.mine.elevator, null); assert.equal(out.money, 321);
+  assert.equal(migrate({ v: 1, state: { seed: 3 } }).v, 25);
   // a placed shaft survives JSON, fractional y included; it implies the kit
   const g = newGame(7); g.mine.elevator = { x: 30, top: 10, bot: 60, y: 33.4 }; g.player.elevator.owned = 0;
   const back = migrate({ v: 13, state: JSON.parse(JSON.stringify(g)) });

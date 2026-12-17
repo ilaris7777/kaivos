@@ -114,10 +114,10 @@ test('prices rise by the bonus; market reference and history stay plain; orders 
 });
 
 test('migration v11 -> v12 adds an empty museum, keeps everything; sanitising bad data', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23);
+  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
   const s = newGame(9); delete s.museum; s.v = 11; s.money = 77; s.player.gadgets.scanner = true;
   const out = migrate({ v: 11, state: clone(s) });
-  assert.equal(out.v, 24); assert.deepEqual(out.museum, { donated: [], paid: [], seen: [] }); assert.equal(out.money, 77); assert.equal(out.player.gadgets.scanner, true);
+  assert.equal(out.v, 25); assert.deepEqual(out.museum, { donated: [], paid: [], seen: [] }); assert.equal(out.money, 77); assert.equal(out.player.gadgets.scanner, true);
   assert.deepEqual(migrate({ v: 1, state: { seed: 3, money: 5 } }).museum, { donated: [], paid: [], seen: [] });
   const bad = newGame(9); bad.museum = { donated: [1, 1, 'x', 13, 0, 999, 5, MAT_INDEX.gold], paid: [5, 7, 50, 'a', 5] };
   const fixed = migrate({ v: 12, state: clone(bad) });

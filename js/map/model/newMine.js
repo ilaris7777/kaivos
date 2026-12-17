@@ -13,6 +13,7 @@ import { depositPlanFor, pinBoosts } from './quality.js';
  */
 export function pinNewMine(state, seed, opts = {}) {
   state.mine.seed = seed >>> 0; state.mine.built = 0; state.mine.lodesSeen = [];   // a new mine: no lode has been met yet
+  state.mine.faults = true;   // fault seams (chunk 12): every mine made from now on has them (pinned; older mines keep false)
   const act = activeClaims(state);   // minerals switched off on the map's side panel stay out of the new mine
   const oneBiome = opts.biome && !opts.dev6 && opts.biome !== 'home' ? opts.biome : null;
   const v6 = GEN_VERSION >= 6 && !oneBiome;

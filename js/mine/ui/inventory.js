@@ -10,7 +10,7 @@ import { QUALITY_COLOR } from '../../map/data/quality.js';
 import { itemInfo, backpackStats, fmtAmount, makeIcon, slotName } from './hud.js';
 
 /** Everything that can sit on the hotbar. */
-export const HOTBAR_ITEMS = ['pickaxe', 'shovel', 'axe', 'drill', 'jackhammer', 'dynamite', 'hook', 'ladder', 'platform', 'rope', 'beacon'];
+export const HOTBAR_ITEMS = ['pickaxe', 'shovel', 'axe', 'drill', 'jackhammer', 'dynamite', 'hook', 'wedge', 'ladder', 'platform', 'rope', 'beacon'];
 /** The tool list shows only tools the player owns (bought ones appear after the purchase). */
 export const ownedHotbarItems = (state) => HOTBAR_ITEMS.filter((id) => ownsTool(state, id));
 

@@ -19,10 +19,10 @@ export default {
   'item.wood': 'Puu', 'item.rope': 'Köysi', 'item.dynamite': 'Dynamiitti',
   'rarity.Common': 'Tavallinen', 'rarity.Uncommon': 'Epätavallinen', 'rarity.Rare': 'Harvinainen', 'rarity.Epic': 'Eeppinen', 'rarity.Legendary': 'Legendaarinen',
   // ---- tools, builds, upgrades, relics
-  'tool.pickaxe': 'Hakku', 'tool.shovel': 'Lapio', 'tool.axe': 'Kirves', 'tool.drill': 'Porakone', 'tool.jackhammer': 'Paineilmavasara', 'tool.dynamite': 'Räjähdyssarja', 'tool.hook': 'Koukku', 'tool.scanner': 'Skanneri', 'tool.elevator': 'Hissi', 'gadget.scanner': 'Etsintäskanneri', 'gadget.thermometer': 'Lämpömittari', 'gadget.depthGauge': 'Syvyysmittari',
+  'tool.pickaxe': 'Hakku', 'tool.shovel': 'Lapio', 'tool.axe': 'Kirves', 'tool.drill': 'Porakone', 'tool.jackhammer': 'Paineilmavasara', 'tool.dynamite': 'Räjähdyssarja', 'tool.hook': 'Koukku', 'tool.wedge': 'Kiila ja lekka', 'tool.scanner': 'Skanneri', 'tool.elevator': 'Hissi', 'gadget.scanner': 'Etsintäskanneri', 'gadget.thermometer': 'Lämpömittari', 'gadget.depthGauge': 'Syvyysmittari',
   'build.ladder': 'Tikkaat', 'build.platform': 'Puutaso', 'build.rope': 'Köysi', 'build.beacon': 'Majakka', 'build.elevator': 'Hissi', 'build.shaft': 'Hissikuilu',
   'up.pickPower': 'Hakun teho', 'up.pickSpeed': 'Hakun nopeus', 'up.shovelSpeed': 'Lapion nopeus', 'up.capacity': 'Repun koko',
-  'up.drillBlade': 'Terä', 'up.drillCool': 'Jäähdytys', 'up.hammerTank': 'Säiliö', 'up.hammerWidth': 'Leveys', 'up.blastRadius': 'Säde', 'up.blastYield': 'Saanto', 'up.hookLen': 'Pituus', 'up.scanRange': 'Kantama', 'up.elevSpeed': 'Nopeus',
+  'up.drillBlade': 'Terä', 'up.drillCool': 'Jäähdytys', 'up.hammerTank': 'Säiliö', 'up.hammerWidth': 'Leveys', 'up.blastRadius': 'Säde', 'up.blastYield': 'Saanto', 'up.hookLen': 'Pituus', 'up.scanRange': 'Kantama', 'up.elevSpeed': 'Nopeus', 'up.wedgeDepth': 'Kiilan syvyys', 'up.swingPower': 'Lyöntivoima',
   'relic.lightPack': 'Höyhenreppu', 'relic.lightPack.desc': 'Reppu painaa 10 % vähemmän.',
   'relic.cheapLadder': 'Puusepän vasara', 'relic.cheapLadder.desc': 'Tikkaat ja tasot vievät puolet vähemmän puuta.',
   'relic.climber': 'Kiipeilijän hanskat', 'relic.climber.desc': 'Kiipeät 20 % nopeammin.',

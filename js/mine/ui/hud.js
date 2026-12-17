@@ -7,7 +7,7 @@ import { TOOLS } from '../data/tools.js';
 import { RECIPE_INDEX } from '../data/recipes.js';
 import { createPickupLog, pickupText, fmtPickupAmount, PICKUP_TTL_MS } from './pickupLog.js';
 import { weight, capacity, pouchSize } from '../model/backpack.js';
-import { HOOK, HOLD_PAL } from '../art/sprites.js';
+import { HOOK, HOLD_PAL, SLEDGE, HERO_PAL } from '../art/sprites.js';
 import { scanCooldownOf } from '../model/scanner.js';
 import { resolveBindings, codeLabel } from '../../shared/input/bindings.js';
 import { isTouch } from '../../shared/device.js';
@@ -52,6 +52,7 @@ const ICONS = {
   drill(c) { c.fillStyle = '#f2c230'; c.fillRect(0, 3, 6, 6); c.fillStyle = '#c27b2a'; c.fillRect(0, 8, 6, 1); c.fillStyle = '#3a3f52'; c.fillRect(6, 4, 2, 4); c.fillStyle = '#b8c0cc'; c.fillRect(8, 5, 3, 2); c.fillRect(11, 6, 1, 1); c.fillStyle = '#8a93a6'; c.fillRect(8, 6, 3, 1); },
   jackhammer(c) { c.fillStyle = '#e0503c'; c.fillRect(2, 0, 8, 2); c.fillStyle = '#f2c230'; c.fillRect(4, 2, 4, 5); c.fillStyle = '#c27b2a'; c.fillRect(4, 6, 4, 1); c.fillStyle = '#3a3f52'; c.fillRect(5, 7, 2, 2); c.fillStyle = '#b8c0cc'; c.fillRect(5, 9, 2, 3); },
   dynamite(c) { c.fillStyle = '#6a140c'; c.fillRect(1, 4, 9, 6); c.fillStyle = '#e0503c'; c.fillRect(2, 5, 7, 4); c.fillStyle = '#ffb09a'; c.fillRect(2, 5, 7, 1); c.fillStyle = '#a8301f'; c.fillRect(2, 8, 7, 1); c.fillStyle = '#e8cf7a'; c.fillRect(4, 5, 2, 4); c.fillRect(9, 3, 1, 2); c.fillRect(10, 2, 1, 1); c.fillStyle = '#ffd75a'; c.fillRect(11, 0, 1, 2); },
+  wedge(c) { SLEDGE.forEach((row, y) => { for (let x = 0; x < row.length; x++) { const col = HERO_PAL[row[x]]; if (row[x] !== '.' && col) { c.fillStyle = col; c.fillRect(x, y, 1, 1); } } }); },
   hook(c) { HOOK.forEach((row, y) => { for (let x = 0; x < row.length; x++) { const col = HOLD_PAL[row[x]]; if (row[x] !== '.' && col) { c.fillStyle = col; c.fillRect(x, y, 1, 1); } } }); },
   radar(c) {                                    // two rings, a centre dot and a sweep line: the scanner button
     for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {

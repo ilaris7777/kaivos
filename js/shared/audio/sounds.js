@@ -19,6 +19,9 @@ export const SOUNDS = {
   pickGem:   { win: 80, max: 2, dur: 0.3,  play: (e, o) => hit(e, o, { f: 210, to: 130, nz: 0.15, lpf: 1400, g: 0.3, tink: 0.1, tinkF: 1760 }) },
   wood:      { win: 80, max: 2, dur: 0.15, play: (e, o) => { tone(e, { f0: V(e, 260, 0.08), f1: 170, dur: 0.08, gain: G(e, o, 0.5), type: 'triangle', lp: 800 }); noise(e, { type: 'bandpass', f0: 700, q: 1, dur: 0.05, gain: G(e, o, 0.2) }); } },
   shovel:    { win: 100, max: 2, dur: 0.3, play: (e, o) => { noise(e, { type: 'bandpass', f0: V(e, 500, 0.1), f1: 1100, q: 0.8, dur: 0.2, gain: G(e, o, 0.3), attack: 0.06 }); tone(e, { f0: 100, f1: 65, dur: 0.1, gain: G(e, o, 0.3), delay: 0.05, lp: 500 }); } },
+  // wedge and sledge (chunk 12): a dull metal "tonk" on the wedge (a low triangle with a quiet ring, lowpassed); the split is a low crack + a short gravel rush
+  wedgeTap:  { win: 150, max: 1, dur: 0.25, play: (e, o) => { tone(e, { f0: V(e, 240, 0.05), f1: 170, dur: 0.1, gain: G(e, o, 0.4), type: 'triangle', lp: 900 }); tone(e, { f0: V(e, 620 + 60 * (o.n || 0), 0.03), dur: 0.16, gain: G(e, o, 0.05), delay: 0.01 }); } },
+  wedgeSplit:{ win: 300, max: 1, dur: 0.7, play: (e, o) => { tone(e, { f0: V(e, 120, 0.05), f1: 55, dur: 0.3, gain: G(e, o, 0.45), lp: 400 }); noise(e, { type: 'lowpass', f0: 900, f1: 200, dur: 0.5, gain: G(e, o, 0.22), attack: 0.02, delay: 0.04 }); } },
   bounce:    { win: 150, max: 1, dur: 0.12, play: (e, o) => tone(e, { f0: V(e, 150, 0.06), f1: 100, dur: 0.08, gain: G(e, o, 0.3), type: 'triangle', lp: 600 }) },
   // a pickup blip: rarer = a little higher; Epic gets a quiet sparkle on top
   blip:      { win: 120, max: 2, dur: 0.25, play: (e, o) => { const f = V(e, o.f || 660, 0.03); tone(e, { f0: f, f1: f * 1.04, dur: 0.12, gain: G(e, o, 0.22) }); if (o.sparkle) tone(e, { f0: f * 2, dur: 0.18, gain: G(e, o, 0.06), delay: 0.04 }); } },

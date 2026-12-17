@@ -57,7 +57,7 @@ test('levels 0-15 of the main lines and 0-5 of the old tool lines are exactly to
 });
 
 test('maxima, effLevel to 50, milestones', () => {
-  assert.deepEqual(Object.fromEntries(ALL_LINES.map((l) => [l, maxLevelOf(l)])), { pickPower: 50, pickSpeed: 50, shovelSpeed: 30, capacity: 50, drillBlade: 50, drillCool: 15, hammerTank: 25, hammerWidth: 15, blastRadius: 15, blastYield: 15, hookLen: 10, scanRange: 10, elevSpeed: 10 });
+  assert.deepEqual(Object.fromEntries(ALL_LINES.map((l) => [l, maxLevelOf(l)])), { pickPower: 50, pickSpeed: 50, shovelSpeed: 30, capacity: 50, drillBlade: 50, drillCool: 15, hammerTank: 25, hammerWidth: 15, blastRadius: 15, blastYield: 15, hookLen: 10, scanRange: 10, elevSpeed: 10, wedgeDepth: 15, swingPower: 15 });
   assert.equal(effLevel(20), 15); assert.equal(effLevel(30), 18.25); assert.equal(effLevel(40), 21.5); assert.equal(effLevel(50), 24.75); assert.equal(effLevel(99), 24.75); assert.equal(effLevel(16), 13.25);
   assert.deepEqual(MILESTONES, [20, 30, 40, 50]);
   assert.equal(Math.round(effectOf('capacity', 50).value), 1058); assert.equal(Math.round(effectOf('pickPower', 50).value), 298);
@@ -292,7 +292,7 @@ test('elevator line: 5 m/s at level 0, 10 m/s at level 10 (20 .. 40 cells/s); th
 test('save: a v20 fixture (pickPower 15, capacity 15, hookLen 5, no scanRange) loads with the same levels, scanRange 0, perks I on the lines >= 10 and the next costs of 16 / 6 / 1', () => {
   const old = newGame(11); old.player.upgrades = { pickPower: 15, pickSpeed: 12, shovelSpeed: 9, capacity: 15, drillBlade: 5, drillCool: 3, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 5 };
   const out = migrate({ v: 20, state: JSON.parse(JSON.stringify(old)) });
-  assert.deepEqual(out.player.upgrades, { ...old.player.upgrades, scanRange: 0, elevSpeed: 0, diamondTip: 0, glint: 0, beam: 0 });   // + the Mestaripaja lines (chunk 10)
+  assert.deepEqual(out.player.upgrades, { ...old.player.upgrades, wedgeDepth: 0, swingPower: 0, scanRange: 0, elevSpeed: 0, diamondTip: 0, glint: 0, beam: 0 });   // + the Mestaripaja lines (chunk 10)
   for (const [l, tier] of [['pickPower', 1], ['pickSpeed', 1], ['capacity', 1], ['shovelSpeed', 0], ['hookLen', 0], ['drillBlade', 0]]) assert.equal(perkTier(l, out.player.upgrades[l]), tier, l);
   assert.equal(E.upgradeCost('pickPower', 15).slots.length, 1); assert.equal(E.upgradeCost('pickPower', 15).money, 4500);
   assert.equal(E.upgradeCost('hookLen', 5).slots.length, 1); assert.equal(E.upgradeCost('drillBlade', 5).money, 2600); assert.equal(E.upgradeCost('scanRange', 0).money, 400);

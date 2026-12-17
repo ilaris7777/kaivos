@@ -180,6 +180,7 @@ export function createRenderer(canvas, mine) {
       tools: {
         pickaxe: { idle: tool(TOOL_POSE.pickaxe.idle.rows), windup: tool(TOOL_POSE.pickaxe.windup.rows), strike: tool(TOOL_POSE.pickaxe.strike.rows) },
         axe: { idle: tool(TOOL_POSE.axe.idle.rows), windup: tool(TOOL_POSE.axe.windup.rows), strike: tool(TOOL_POSE.axe.strike.rows) },
+        wedge: { idle: tool(TOOL_POSE.wedge.idle.rows), windup: tool(TOOL_POSE.wedge.windup.rows), strike: tool(TOOL_POSE.wedge.strike.rows) },
         shovel: { idle: tool(TOOL_POSE.shovel.idle.rows), windup: tool(TOOL_POSE.shovel.windup.rows), strike: tool(TOOL_POSE.shovel.strike.rows) },
         ...Object.fromEntries(HOLD_TOOLS.map((id) => [id, { aim: bakeRows(TOOL_POSE[id].aim.rows, HOLD_PAL), down: bakeRows(TOOL_POSE[id].down.rows, HOLD_PAL), up: bakeRows(TOOL_POSE[id].up.rows, HOLD_PAL) }])),
       },
@@ -298,7 +299,7 @@ export function createRenderer(canvas, mine) {
     const item = armUp ? null : state && state.player.hotbar[state.player.sel];
     const isCharge = item === 'dynamite';
     const isHold = HOLD_TOOLS.includes(item) || isCharge;      // the stick is held in front of the body like a hold tool
-    const isTool = item === 'pickaxe' || item === 'shovel' || item === 'axe';
+    const isTool = item === 'pickaxe' || item === 'shovel' || item === 'axe' || item === 'wedge';
     let pose = 'idle';
     if (isTool && p.swing > 0.09) pose = 'strike';
     else if (isTool && mine.lastUse && (mine.digCd || 0) < 0.14) pose = 'windup';
@@ -523,6 +524,13 @@ export function createRenderer(canvas, mine) {
       const cx = (pv.cx + 0.5 - camX) * s, cy = (pv.cy + 0.5 - camY) * s, k = s * 1.6;
       ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(2, s / 2);
       ctx.beginPath(); ctx.moveTo(cx - k, cy - k); ctx.lineTo(cx + k, cy + k); ctx.moveTo(cx + k, cy - k); ctx.lineTo(cx - k, cy + k); ctx.stroke();
+    }
+    if (pv.wedge && pv.wedge.ok) {   // Kiila ja lekka: one pip per blow the split needs, filled for the blows already struck
+      const need = pv.wedge.need, q = Math.max(2, Math.round(s * 0.9)), gap = Math.max(1, Math.round(s / 2)), x0 = Math.round((pv.cx + 0.5 - camX) * s - (need * q + (need - 1) * gap) / 2), y0 = Math.round((pv.cy - 1.6 - camY) * s);
+      for (let j = 0; j < need; j++) {
+        ctx.fillStyle = 'rgba(20,14,30,0.85)'; ctx.fillRect(x0 + j * (q + gap) - 1, y0 - 1, q + 2, q + 2);
+        ctx.fillStyle = j < pv.wedge.n ? 'rgba(255,230,90,0.95)' : 'rgba(255,255,255,0.35)'; ctx.fillRect(x0 + j * (q + gap), y0, q, q);
+      }
     }
   }
 

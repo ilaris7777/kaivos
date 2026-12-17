@@ -70,10 +70,10 @@ test('refund: the chest money comes back on a new mine, the flag resets, idempot
 });
 
 test('save v21: v20 saves migrate with chest 0, the flag survives load, a chest without a kit is dropped', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23);
+  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
   const old = newGame(3); old.v = 20; old.money = 321; old.player.elevator = { owned: 1 };
   const out = migrate({ v: 20, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 24); assert.deepEqual(out.player.elevator, { owned: 1, chest: 0 }); assert.equal(out.money, 321);
+  assert.equal(out.v, 25); assert.deepEqual(out.player.elevator, { owned: 1, chest: 0 }); assert.equal(out.money, 321);
   const noEl = newGame(3); delete noEl.player.elevator;
   assert.deepEqual(migrate({ v: 20, state: noEl }).player.elevator, { owned: 0, chest: 0 });
   const s = withKit(); E.buyElevChest(s);

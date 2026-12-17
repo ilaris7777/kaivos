@@ -19,6 +19,8 @@ export const PERKS = {
   hookLen:     { id: 'valokoukku',     unit: 'cells', v: [6] },                                // the catch reveals fog in radius 6 (base 2)
   scanRange:   { id: 'lisamerkit',     unit: 'n',     v: [2] },                                // +2 markers per ping
   elevSpeed:   { id: 'pikakutsu',      unit: 'x',     v: [2] },                                // an empty cabin moves x2
+  wedgeDepth:  { id: 'puhdasHalkeama', unit: 'pct',   v: [0.5] },                              // share of a split block's plain rock that turns to gravel (base 100 %)
+  swingPower:  { id: 'tarkkaIsku',     unit: 'n',     v: [3] },                                // blows a split needs (base 4)
 };
 /** Perk tier (0 = none, 1..5) of a line at `level`: the number of 10 / 20 / 30 / 40 / 50 reached, capped by the line's own maximum and by the tiers it has. */
 export function perkTier(line, level) {

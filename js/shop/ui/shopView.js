@@ -376,7 +376,7 @@ export function openShop(root, ctx) {
         label: t('shop.goods.buySteps', { p: packPrice }), disabled: state.money < packPrice, onClick: () => act(E.buySteps(state, 1), 'shop.goods.bought', fail) },
     ];
     // Työkalut shelf: bought once; the tool goes to the first free hotbar slot (else it waits in the inventory's tool list)
-    for (const id of ['drill', 'jackhammer', 'dynamite', 'hook']) {
+    for (const id of ['drill', 'jackhammer', 'dynamite', 'hook', 'wedge']) {
       const owned = E.ownsTool(state, id), gate = E.toolGateOpen(state, id), price = E.TOOL_PRICES[id];
       rows.push({ shelf: 'tools', name: t('tool.' + id), desc: t('shop.tool.' + id + 'Desc', { n: TOOLS.dynamite.blast.maxLive, ...keyVars() }) + (!gate ? ' ' + t('shop.tool.locked') : ''), price, amount: owned ? 1 : 0,
         label: owned ? t('shop.tool.owned') : !gate ? t('shop.tool.lockedBtn') : t('shop.up.buy', { n: fmt(price) }), disabled: owned || !gate || state.money < price,

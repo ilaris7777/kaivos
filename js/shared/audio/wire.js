@@ -53,7 +53,8 @@ export function initAudio({ getMine = () => null, getState = () => null } = {}) 
   const gate = createBlipGate(), nowS = () => performance.now() / 1000;
 
   const offs = [
-    bus.on('dig', safe((e) => { if (e.hold) return; P(digSound(tool, e.mat)); })),
+    bus.on('dig', safe((e) => { if (e.hold || e.wedge) return; P(digSound(tool, e.mat)); })),
+    bus.on('wedge', safe((e) => P(e.phase === 'split' ? 'wedgeSplit' : 'wedgeTap', e))),
     bus.on('bounce', safe((e) => { if (!e.hold) P('bounce'); })),
     bus.on('pickup', safe((e) => { const b = pickupBlip(e.mat, tool); if (b && gate(e.mat, b.id, HOLD(tool), nowS())) P(b.id, b); })),
     bus.on('lode', safe(() => P('chime', { base: 740 }))),

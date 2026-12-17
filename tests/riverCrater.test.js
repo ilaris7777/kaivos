@@ -37,7 +37,7 @@ const gen = (zones, seed, m, extra = {}) => gen6({ seed, w: W, h: heightFor(m), 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
 test('data: ids 48-54 in plan order (+ breccia 55), numbers from the plan table, Finnish names, phase 5, nothing changes in the save', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 25); assert.equal(GEN_VERSION, 7);
   assert.deepEqual(NEW8.map(idx), [48, 49, 50, 51, 52, 53, 54, 55]); assert.equal(MATERIALS.length, 56); assert.ok(MATERIALS.length < 256);
   const row = (k) => { const m = MATERIALS[idx(k)]; return [m.cls, m.rarity, m.hardness, m.weight, m.price, m.yield]; };
   assert.deepEqual(row('nickel'), ['ore', 'Rare', 6.5, 1.3, 45, 0.6]);

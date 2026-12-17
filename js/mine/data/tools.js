@@ -29,11 +29,17 @@ export const TOOLS = {
   // (8 m = 32, +1.2 m = 4.8 per level of Pituus, 14 m = 56 at level 5). reel = cells/s; boost = least upward speed a Space release gives, x jump speed (a swing already going up faster keeps its own speed plus tuning.releaseKick; vyCap = most upward speed a release may give, x jump speed; over = how far above the anchor, x rope length, the swing's energy may reach (the hooked speed cap is sqrt(2 g (depth below anchor + over x len)), never above tuning.hookMaxSpeed); nearDown = a hit below the chest closer than this many cells is no catch: floor / dig face next to you; pump, drag and maxSpeed of the swing live in F4 tuning); flick = seconds a missed shot shows; assist / assistMax = on touch a shot that misses fans out in steps of `assist` rad up to `assistMax` (about 50 degrees) and takes the closest angle that catches something.
   hook: { id: 'hook', name: 'tool.hook', kind: 'hook', power: 0, rate: 0.3, mult: { soil: 0, stone: 0, ore: 0, gem: 0, base: 0 }, shape: { rx: 1, ry: 1 }, reach: 32, speedLine: null, powerLine: null,
           hook: { baseLen: 32, lenPer: 4.8, lenLine: 'hookLen', reel: 24, minLen: 0.5, boost: 0.9, vyCap: 1.6, over: 0.6, nearDown: 3, flick: 0.18, assist: 0.1, assistMax: 0.9 } },
+  // Wedge and sledge (Kiila ja lekka, phase 5 chunk 12): a swing tool. On a fault seam (model/faults.js) `hits` blows split off the block bounded by faults and open space
+  // (model/wedge.js: flood fill, at most capLine's value in cells, never through protected ground or structures); its ore / gem / valuable stone goes to the backpack at the
+  // pickaxe's 100 % yield, the rest turns to gravel rubble (rubbleDen x its density) that falls. faultMul = how much easier a seam is to split than the rock is to crush
+  // (the split bounces only when power x faultMul x (1 + 0.08 eff(Lyönti)) / effHardness < 0.22). Off a fault it is a weak crusher (power 1.4, small face).
+  wedge: { id: 'wedge', name: 'tool.wedge', power: 1.4, rate: 0.55, mult: { soil: 0.8, stone: 1, ore: 1, gem: 1, base: 0 }, shape: { rx: 1.6, ry: 1.3 }, reach: 10, speedLine: null, powerLine: 'swingPower', per: 0.08,
+           wedge: { hits: 4, faultMul: 5, capLine: 'wedgeDepth', rubbleDen: 0.3, forget: 3 } },
 };
 for (const t of Object.values(TOOLS)) t.kind = t.kind || 'swing';
 /** Tools every player has; the others are bought once (state.player.owned). */
 export const ALWAYS_OWNED = ['pickaxe', 'shovel', 'axe'];
-export const BUYABLE_TOOLS = ['drill', 'jackhammer', 'dynamite', 'hook'];
+export const BUYABLE_TOOLS = ['drill', 'jackhammer', 'dynamite', 'hook', 'wedge'];
 /** Gadgets: bought once, no hotbar slot (state.player.gadgets[id]). */
 export const GADGETS = ['scanner', 'thermometer', 'depthGauge'];
 export const ownsGadget = (state, id) => !!(state && state.player && state.player.gadgets && state.player.gadgets[id]);

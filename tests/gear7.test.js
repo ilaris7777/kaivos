@@ -30,13 +30,13 @@ const HOME = { q: 0, r: 0 };
 const cacheHexes = (seed, R = 40) => within(0, 0, R).filter((h) => (hexAtFull(seed, h.q, h.r).disc || {}).type === 'cache');
 
 test('v20: SAVE_VERSION and the migration chain', () => {
-  assert.equal(SAVE_VERSION, 24); assert.equal(migrations.length, 23);
+  assert.equal(SAVE_VERSION, 25); assert.equal(migrations.length, 24);
   const s = newGame(5); assert.deepEqual(s.map.caches, []); assert.equal('gearSold' in s.wanderer, false);
   // a v19 save: caches = [], the merchant's stock and offers are untouched; the old gearSold key is dropped
   const old = JSON.parse(JSON.stringify(newGame(5))); old.v = 19; delete old.map.caches; old.wanderer.gearSold = true;
   old.wanderer.offers = [{ mat: MAT_INDEX.iron, pct: 40, mins: 9, fee: 120, cap: 30 }]; old.wanderer.goods = [{ key: 'wood', n: 15, price: 12 }]; old.wanderer.soldOut = { offersMade: true, goodsMade: true };
   const out = migrate({ v: 19, state: old });
-  assert.equal(out.v, 24); assert.deepEqual(out.map.caches, []); assert.equal('gearSold' in out.wanderer, false);
+  assert.equal(out.v, 25); assert.deepEqual(out.map.caches, []); assert.equal('gearSold' in out.wanderer, false);
   assert.deepEqual(out.wanderer.offers, old.wanderer.offers); assert.deepEqual(out.wanderer.goods, old.wanderer.goods);   // old wanderer offers unchanged
   // junk caches are dropped
   const bad = JSON.parse(JSON.stringify(out)); bad.map.caches = [{ q: 1, r: 2, kind: 'heat' }, { q: 1, r: 2, kind: 'heat' }, { q: 1.5, r: 2, kind: 'heat' }, { q: 3, r: 3, kind: 'x' }, null, { q: 4, r: 4, kind: 'cold' }];

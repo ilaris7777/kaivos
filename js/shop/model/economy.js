@@ -16,7 +16,7 @@ export const STEPS_PER_PACK = 5;
 export const WOOD_PRICE = 2;
 export const ROPE_PRICE = 15;
 export const BEACON_PRICE = 2500;
-export const TOOL_PRICES = { drill: 5000, jackhammer: 25000, dynamite: 12000, hook: 900 };
+export const TOOL_PRICES = { drill: 5000, jackhammer: 25000, dynamite: 12000, hook: 900, wedge: 800 };
 export const GADGET_PRICES = { scanner: 250, thermometer: 400, depthGauge: 150 };
 /** Minerals a gadget also costs (material id -> units, taken from storage first): none today (the cooling vest left the shop in v19; gear comes from the map). */
 export const GADGET_MATS = {};

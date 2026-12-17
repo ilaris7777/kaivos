@@ -292,7 +292,7 @@ test('merchant shop: ONE discounted step pack per stop, goods go to the backpack
 });
 
 test('v5 saves get a merchant (never on the player) and no contracts; corrupt data is repaired', () => {
-  assert.equal(SAVE_VERSION, 24);
+  assert.equal(SAVE_VERSION, 25);
   const st = newGame(41); st.v = 5; delete st.wanderer; delete st.contracts; st.money = 321;
   const out = migrate({ v: 5, state: st });
   assert.equal(out.v, SAVE_VERSION); assert.equal(out.money, 321); assert.deepEqual(out.contracts, []);
@@ -317,7 +317,7 @@ test('v5 saves get a merchant (never on the player) and no contracts; corrupt da
   assert.equal(fixed.wanderer.offers.length, 1); assert.deepEqual(fixed.wanderer.offers[0], { mat: MAT_INDEX.iron, pct: 50, mins: 12, fee: 50, cap: C.CAP_MAX });
   assert.deepEqual(fixed.wanderer.goods, []); assert.deepEqual(fixed.wanderer.soldOut.o0, undefined);
   assert.deepEqual(fixed.contracts, [{ mat: MAT_INDEX.iron, pct: 50, left: 720, unitsLeft: C.CAP_MAX }]);
-  assert.deepEqual(fixed.player.upgrades, { pickPower: 50, pickSpeed: 0, shovelSpeed: 0, capacity: 12, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, scanRange: 0, elevSpeed: 0, diamondTip: 0, glint: 0, beam: 0 });
+  assert.deepEqual(fixed.player.upgrades, { pickPower: 50, pickSpeed: 0, shovelSpeed: 0, capacity: 12, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, scanRange: 0, elevSpeed: 0, wedgeDepth: 0, swingPower: 0, diamondTip: 0, glint: 0, beam: 0 });
   assert.deepEqual(JSON.parse(JSON.stringify(fixed)), fixed);
 });
 

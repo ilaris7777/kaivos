@@ -3,6 +3,7 @@
 // run across cell borders and never tile. Spec: grafiikkatarkastaja 2026-12-07 (ramps dark->light, light from top-left).
 import { MATERIALS, MAT_INDEX } from '../data/materials.js';
 import { noise2 } from '../../shared/rng.js';
+import { faultsOn, faultBits } from '../model/faults.js';
 
 export const TX = 4;                       // texels per cell edge
 
@@ -518,6 +519,7 @@ export function rasterChunk(mine, k, CH, out) {
   const sparks = [], vol = mine.biome === 'volcanic', old = mine.kind === 'abandoned', deco = old ? mine.deco : null;
   const hoardHost = mine.kind === 'hoard' ? HOARD_HOST : -1;   // a mineral cache (chunk 11b): its host rock (kätkökivi, clay) is drawn darker so copper and amber read against it
   out.fill(0);
+  const fb = faultsOn(mine) ? faultBits(mine, k) : null;     // fault seams (chunk 12): drawn as dark cracks over the rock
   const PI = PIBUF;
   const solid = (x, y) => (x < 0 || x >= w || y >= h) ? true : y < 0 ? false : mat[y * w + x] !== 0;
   for (let ly = 0; ly < CH; ly++) {
@@ -557,11 +559,21 @@ export function rasterChunk(mine, k, CH, out) {
         if (dk < 1 && col !== OUTLINE) col = PALDK[m][Math.min(DMG - 1, Math.round((dk - 0.55) / 0.45 * (DMG - 1)))][p];
         out[base + ty * S + tx] = col;
       }
+      if (fb && m !== BED) { const o = ly * CH + lx; if (fb[o >> 3] & (1 << (o & 7))) seamTexels(out, base, S, x, y); }
     }
   }
   return sparks;
 }
 
+/** A fault seam cell: the rock's own texels darkened (x0.55), with a darker crack line (x0.3) zig-zagging through it. */
+const shade = (c, f) => (c & 0xff000000) | (Math.round(((c >>> 16) & 255) * f) << 16) | (Math.round(((c >>> 8) & 255) * f) << 8) | Math.round((c & 255) * f);
+function seamTexels(out, base, S, x, y) {
+  const off = h32(x * 5 + 17, y * 11 + 3) & 1;
+  for (let ty = 0; ty < TX; ty++) {
+    const cx = 1 + ((ty + off) >> 1 & 1);
+    for (let tx = 0; tx < TX; tx++) { const j = base + ty * S + tx, c = out[j]; if (c) out[j] = shade(c, tx === cx ? 0.3 : 0.55) >>> 0; }
+  }
+}
 /** Dug space: darkened layer-coloured blocks with mortar, ambient occlusion and a 1-texel outline next to rock. */
 /** Wall kind (5 amethyst, 6 topaz, 7 chalcedony) when a crystal cell is within 3 cells (nearest wins), else 0. */
 function glowAt(mat, w, h, x, y) {

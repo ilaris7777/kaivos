@@ -247,6 +247,16 @@ export const migrations = [
     st.hoardBest = 0;
     return state;
   },
+  // v24 -> v25: Kiila ja lekka (phase 5, chunk 12). The current mine was made before fault seams existed: it stays without them (only new mines get faults);
+  // the two wedge lines start at level 0.
+  (state) => {
+    const mine = state.mine || (state.mine = {});
+    mine.faults = false;
+    const pl = state.player || (state.player = {});
+    const u = pl.upgrades && typeof pl.upgrades === 'object' ? pl.upgrades : (pl.upgrades = {});
+    u.wedgeDepth = 0; u.swingPower = 0;
+    return state;
+  },
 ];
 
 /** map.abandoned: { 'q,r': { visited: true, opened, active } } for whole-number hexes only (a hand-edited / corrupt entry is dropped). */
@@ -304,6 +314,7 @@ export function migrate(saved) {
   out.mine.deposits = sanitizeDeposits(out.mine.deposits, out.mine.genVersion);
   { const L = out.mine.lahde; if (L && typeof L === 'object' && Number.isInteger(L.n) && L.n >= 0 && Number.isFinite(L.t) && L.t >= 0) out.mine.lahde = { n: Math.min(L.n, 1e6), t: L.t }; else delete out.mine.lahde; }   // Lähde (6b): veins grown in this mine and the time of the last one
   out.mine.lodesSeen = Array.isArray(out.mine.lodesSeen) && out.mine.lodesSeen.every((b) => Number.isInteger(b) && b >= 0 && b < 1256) ? [...new Set(out.mine.lodesSeen)] : [];   // lode ids already met in this mine: 50 m bands (< 1000) and guaranteed lodes (1000 + mineral index)
+  out.mine.faults = out.mine.faults === true;                       // fault seams (chunk 12): a pinned flag of the current mine, plain true / false
   out.mine.features = sanitizeFeatures(out.mine.features);          // pinned structure counts of the current mine: whole numbers inside the caps
   out.mine.chamber = out.mine.genVersion >= 5 ? sanitizeChamber(out.mine.chamber, out.mine.width, mineDepth(out)) : null;   // a chamber needs generator v5 and a place inside the mine
   out.level = null;                                                  // the level scene is runtime only: whatever a save says, it loads on the map / in the home mine
