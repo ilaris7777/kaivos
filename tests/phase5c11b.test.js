@@ -346,3 +346,16 @@ test('events: the second event of a slot gets another theme when more than one i
   }
   assert.ok(pairs > 10, 'pairs ' + pairs);
 });
+
+test('review fix: unknown or unsellable mineral ids in a saved cache record are dropped (alloc, plan, run); the end screen of an interrupted run never throws', () => {
+  const st = game(42); const g = guaranteedHoard(st);
+  const k = g.q + ',' + g.r, gold = M.gold, junk = MATERIALS.length + 3;   // an id this version does not know
+  st.map.hoards = { [k]: { used: true, tier: 3, alloc: { [gold]: 2, [junk]: 2, [M.bedrock]: 1 }, plan: { [gold]: 10, [junk]: 7 }, run: { units: { [gold]: 3, [junk]: 9, [M.magma]: 1 }, cells: { [gold]: 2, [junk]: 4 }, host: 5, best: 1, t: 12 }, res: null } };
+  const loaded = migrate({ v: SAVE_VERSION, state: json(st) });
+  const r = loaded.map.hoards[k];
+  assert.deepEqual(r.alloc, { [gold]: 2 }); assert.deepEqual(r.plan, { [gold]: 10 }); assert.deepEqual(r.run.units, { [gold]: 3 }); assert.deepEqual(r.run.cells, { [gold]: 2 });
+  assert.deepEqual(closeInterruptedHoards(loaded), [k]);
+  const res = hoardResult(loaded, k);
+  assert.deepEqual(res.rows.map((x) => x.id), ['gold']);
+  assert.equal(res.reason, 'crash');
+});

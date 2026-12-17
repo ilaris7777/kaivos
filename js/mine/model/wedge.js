@@ -1,7 +1,7 @@
 // Kiila ja lekka (wedge and sledge, phase 5 chunk 12). A swing tool: `hits` blows on a fault cell (model/faults.js) split off the block that the fault seams and the
 // open space bound. The block is a 4-connected flood fill from the seam's neighbour that faces the player, through solid rock that is not a seam, never through
 // protected ground (shop, chest, museum, chamber walls), bedrock, magma or a structure cell (ladder, platform, rope, beacon, elevator shaft): those bound it like air.
-// A block bigger than the Kiilan syvyys cap (40..80 cells) does not split: the blow is then an ordinary weak crush.
+// A block that would free more than the Kiilan syvyys cap (40..80 cells, the seam cells it crushes included) does not split: the blow is then an ordinary weak crush.
 // Split: the ore, gem and valuable stone cells of the block (the blast's loot rule) go to the backpack at 100 % yield (yieldAmount = the pickaxe's; a blast gives 60-90 %),
 // through addItem (a full backpack keeps what fits and reports the rest as lost, like digging); the rest of the block and the seam cells it touches turn into thin
 // gravel that falls through the sand sim (Puhdas halkeama: only half of it, the rest crumbles to dust). Deterministic: hash32 of (mine seed, split counter, cell).
@@ -10,7 +10,8 @@
 import { TOOLS, BOUNCE_LIMIT } from '../data/tools.js';
 import { MATERIALS, MAT_INDEX } from '../data/materials.js';
 import { faultsOn, isFault } from './faults.js';
-import { digUpdate, findTarget, hitCell, hitStrength, yieldAmount, reportPickup, reachOf, powerLevel, toolRate, toastTooHard, aimPreview } from './dig.js';
+import { digUpdate, findTarget, hitCell, hitStrength, yieldAmount, reportPickup, reachOf, powerLevel, toolRate, toastTooHard, aimPreview, rollRockDrops, lodeContactCells, noteEventDug } from './dig.js';
+import { mineLines } from './runtime6.js';
 import { toolValue } from '../../shop/data/upgrades.js';
 import { perkValue } from '../../shop/data/perks.js';
 import { addItem } from './backpack.js';
@@ -61,38 +62,45 @@ export function splitBlock(mine, fx, fy, cap, from) {
       if (seen.has(j)) continue;
       seen.add(j);
       if (!splittable(mine, j)) continue;                      // open space, protected ground, bedrock, magma, structures: the block's border
-      if (isFault(mine, nx, ny)) { seams.push(j); continue; }  // a seam: the border, crushed with the block
-      cells.push(j);
-      if (cells.length > cap) return { tooBig: true, n: cells.length };
+      if (isFault(mine, nx, ny)) seams.push(j);                // a seam: the border, crushed with the block
+      else cells.push(j);
+      if (cells.length + seams.length > cap) return { tooBig: true, n: cells.length + seams.length };   // the cap counts every cell the split frees, seams included
     }
   }
   return { cells, seams };
 }
 
-/** Free the block: loot to the backpack at 100 % yield, the rest to gravel. Returns { n, loot, rubble, gains: { matId: amount offered } }. */
+/** Free the block: loot to the backpack at 100 % yield, the rest to gravel (each broken rock cell rolls the Mythic drops, as a blast's do; loot on a lode's cells reports the lode). Returns { n, loot, rubble, gains: { matId: amount offered } }. */
 export function applySplit(mine, state, tool, blk, fx, fy) {
   const { w, mat, den } = mine, W = tool.wedge, share = rubbleShareOf(state);
   mine.wedgeSeq = ((mine.wedgeSeq | 0) + 1) >>> 0;
   const seed = hash32((mine.seed >>> 0) ^ WEDGE_SALT, mine.wedgeSeq, fy * w + fx);
-  const removed = new Map();
+  const removed = new Map(), rt = mineLines(mine, state), drops = !!(rt.malmisade || rt.alkemia), extra = drops ? new Float32Array(MATERIALS.length) : null;
+  const hit = mine.lodes && mine.lodes.length ? { i: [], m: [] } : null;
   let loot = 0, rubble = 0, x0 = w, y0 = mine.h, x1 = -1, y1 = -1;
   for (const i of blk.cells.concat(blk.seams)) {
     const m = mat[i], x = i % w, y = (i - x) / w;
     if (!m) continue;
-    if (isLoot(m)) { removed.set(m, (removed.get(m) || 0) + den[i]); mat[i] = 0; den[i] = 0; loot++; }
+    if (isLoot(m)) { removed.set(m, (removed.get(m) || 0) + den[i]); if (hit) { hit.i.push(i); hit.m.push(m); } mat[i] = 0; den[i] = 0; loot++; }
     else if (MATERIALS[m].granular) { /* already loose: it falls by itself */ }
-    else if (hash32(seed, x, y) % 1000 < Math.round(share * 1000)) { mat[i] = GRAVEL; den[i] = Math.max(1, Math.round(den[i] * W.rubbleDen)); rubble++; }
-    else { mat[i] = 0; den[i] = 0; }
+    else {
+      if (drops) rollRockDrops(mine, rt, i, x, y, m, extra);   // Mythic drops (6b): the same per-cell roll as a dug or blasted rock cell (before the cell changes)
+      if (hash32(seed, x, y) % 1000 < Math.round(share * 1000)) { mat[i] = GRAVEL; den[i] = Math.max(1, Math.round(den[i] * W.rubbleDen)); rubble++; }
+      else { mat[i] = 0; den[i] = 0; }
+    }
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
   if (x1 >= 0) touch(mine, x0, y0, x1, y1);
+  if (hit && hit.i.length) lodeContactCells(mine, state, x0, y0, x1, y1, hit);   // "you struck a lode", as a pick hit on its cells says it
   if (mine.fog) fogDug(mine, fx, fy);
   const gains = {};
   for (const [m, rem] of [...removed].sort((a, b) => a[0] - b[0])) {
     const amount = yieldAmount(rem, m, mine.boosts), got = addItem(state, m, amount);
     gains[m] = amount;
+    noteEventDug(mine, state, m, got);
     reportPickup(m, MATERIALS[m].id, amount, got);
   }
+  if (drops) for (let m = 1; m < extra.length; m++) if (extra[m]) { const got = addItem(state, m, extra[m]); noteEventDug(mine, state, m, got); reportPickup(m, MATERIALS[m].id, extra[m], got); }
   const n = blk.cells.length + blk.seams.length;
   bus.emit('dig', { x: fx + 0.5, y: fy + 0.5, mat: mat[fy * w + fx] || GRAVEL, s: 1.6, n: Math.max(3, x1 - x0 + 1), wedge: true });
   bus.emit('wedge', { phase: 'split', x: fx + 0.5, y: fy + 0.5, n, loot, rubble });

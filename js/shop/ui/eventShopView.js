@@ -44,7 +44,7 @@ export function openEventShop(root, ctx) {
         const row = el('div', 'shp-row'), info = el('div', 'shp-grow');
         row.style.borderLeft = '4px solid ' + MATERIALS[r.mat].color; row.style.paddingLeft = '8px';
         info.appendChild(el('div', '', t('mat.' + r.id) + ' · ' + t('shop.event.unit', { p: fmt(r.unit) })));
-        info.appendChild(el('div', 'shp-sub', r.have > 0 ? t('shop.event.have', { n: fmt(r.have), v: fmt(r.value) }) : t('shop.event.haveNone')));
+        info.appendChild(el('div', 'shp-sub', r.have > 0 ? t('shop.event.have', { n: fmt(r.have), d: fmt(r.dug), v: fmt(r.value) }) : t('shop.event.haveNone')));
         row.appendChild(info);
         row.appendChild(btn(t('shop.event.sell'), () => {
           const res = sellTheme(state, r.mat);

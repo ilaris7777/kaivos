@@ -30,11 +30,13 @@ const W = TOOLS.wedge;
 
 // ---------------------------------------------------------------- a hand-made mine: 64 x 64 granite, an open tunnel (rows 20-30), a seam box x 10..17, y 10..19 (interior 6 x 9 = 54 cells, open below)
 const GRANITE = mi('granite');
-function boxMine({ seams = true } = {}) {
+// (the split frees the 54 cells and the 24 seam cells they touch: 78, so only Kiilan syvyys 14+ splits it; `low` opens the rows below it inside the box: a smaller block)
+function boxMine({ seams = true, low = 19 } = {}) {
   const w = 64, h = 64, n = w * h;
   const mine = { seed: 777, w, h, mat: new Uint8Array(n).fill(GRANITE), den: new Uint8Array(n).fill(255), build: new Uint8Array(n), prot: new Uint8Array(n), surface: new Int16Array(w).fill(0),
     kind: 'home', faults: true, genVersion: 7, boosts: {}, trees: [], lodes: null, player: { x: 15.5, y: 30, vx: 0, vy: 0, facing: 1 }, cam: { x: 0, y: 0 } };
   for (let y = 20; y <= 30; y++) for (let x = 0; x < w; x++) { mine.mat[y * w + x] = 0; mine.den[y * w + x] = 0; }
+  for (let y = low + 1; y <= 19; y++) for (let x = 11; x <= 16; x++) { mine.mat[y * w + x] = 0; mine.den[y * w + x] = 0; }
   initChunks(mine);
   // our own seams: the bitset cache is what isFault reads, so the geometry is exact here
   mine.faultCache = new Map();
@@ -106,21 +108,38 @@ test('fault geometry: deterministic from (seed, band, width), different seeds di
   isFault(c, 100, 200); assert.equal(c.faultCache.size, 1); assert.equal(faultBits(c, 0).length, 128);
 });
 
-test('split: the block bounded by seams and open space; the cap is respected (cap - 1 refuses, cap splits); the chosen side faces the player', () => {
+test('split: the block bounded by seams and open space; the cap counts the block and its seams (cap - 1 refuses, cap splits); the chosen side faces the player', () => {
   const m = boxMine();
   const blk = splitBlock(m, 10, 15, 200, FROM);
   assert.equal(blk.cells.length, 54, '6 x 9 interior');
   assert.ok(blk.cells.every(IN));
   assert.ok(blk.seams.includes(15 * 64 + 10) && blk.seams.every((i) => isFault(m, i % 64, Math.floor(i / 64))));
-  assert.ok(splitBlock(m, 10, 15, 53, FROM).tooBig);
-  assert.ok(splitBlock(m, 10, 15, 54, FROM).cells);
+  assert.equal(blk.seams.length, 24, 'left 9 + right 9 + top 6 seam cells touch the block');
+  assert.ok(splitBlock(m, 10, 15, 77, FROM).tooBig, '54 cells + 24 seams = 78 freed: a cap of 77 refuses');
+  assert.ok(splitBlock(m, 10, 15, 78, FROM).cells);
+  assert.ok(splitBlock(m, 10, 15, 54, FROM).tooBig, 'the seams count: the block alone would fit 54');
   // toward a player on the far side the outside (unbounded) rock is chosen: too big
   assert.ok(splitBlock(m, 10, 15, 200, { x: 2, y: 15 }).tooBig);
   // the plan's cap: never more than 80 cells, whatever the level
   for (let l = 0; l <= maxLevelOf('wedgeDepth'); l++) assert.ok(toolValue('wedgeDepth', l) <= 80);
   assert.equal(toolValue('wedgeDepth', 0), 40); assert.equal(toolValue('wedgeDepth', 5), 60); assert.equal(toolValue('wedgeDepth', 15), 80);
   const s = rich(); assert.equal(blockCap(s), 40); s.player.upgrades.wedgeDepth = 15; assert.equal(blockCap(s), 80);
-  assert.ok(splitBlock(m, 10, 15, blockCap(rich()), FROM).tooBig, 'level 0 (40 cells) cannot free this block, level 4 (56) can');
+  assert.ok(splitBlock(m, 10, 15, blockCap(rich()), FROM).tooBig, 'level 0 (40 cells) cannot free this block (78 with its seams), level 14 (78) can');
+  const s14 = rich(); s14.player.upgrades.wedgeDepth = 13; assert.ok(splitBlock(m, 10, 15, blockCap(s14), FROM).tooBig);
+  s14.player.upgrades.wedgeDepth = 14; assert.ok(splitBlock(m, 10, 15, blockCap(s14), FROM).cells);
+  // what a split frees is never more than the cap: on a real mine every block + seams <= cap
+  return (async () => {
+    const r = await createMine({ seed: 31337, w: 640, h: heightFor(120), genVersion: 7, zones: [], faults: true });
+    let n = 0, refused = 0;
+    for (let y = 0; y < r.h && n < 80; y += 2) for (let x = 0; x < r.w && n < 80; x += 2) {
+      if (!isFault(r, x, y) || !r.mat[y * r.w + x]) continue;
+      const b = splitBlock(r, x, y, 40, null);
+      if (b.tooBig) { refused++; continue; }
+      if (!b.cells) continue;
+      n++; assert.ok(b.cells.length + b.seams.length <= 40, 'freed ' + (b.cells.length + b.seams.length));
+    }
+    assert.ok(n >= 10 && refused > 0, n + ' / ' + refused);
+  })();
 });
 
 test('split never crosses protected cells or structures: they bound the block and stay untouched', () => {
@@ -156,8 +175,8 @@ test('split never crosses protected cells or structures: they bound the block an
 });
 
 test('yield: ore / gem / valuable stone to the backpack at exactly the pickaxe yield (100 %), the rest to thin gravel; 4 blows (3 with Tarkka isku)', () => {
-  const m = boxMine(), s = rich(); s.player.upgrades.wedgeDepth = 4;   // cap 56, no perk yet
-  const ore = [[12, 12, 'iron', 255], [13, 12, 'iron', 200], [16, 18, 'gold', 180], [15, 14, 'amethyst', 255], [16, 11, 'slate', 255]];
+  const m = boxMine({ low: 16 }), s = rich(); s.player.upgrades.wedgeDepth = 4;   // cap 56, no perk yet: the block of rows 11..16 (36 cells + 18 seams = 54)
+  const ore = [[12, 12, 'iron', 255], [13, 12, 'iron', 200], [16, 16, 'gold', 180], [15, 14, 'amethyst', 255], [16, 11, 'slate', 255]];
   for (const [x, y, id, d] of ore) { m.mat[y * 64 + x] = mi(id); m.den[y * 64 + x] = d; }
   assert.ok(isLoot(mi('slate')) && isLoot(mi('iron')) && !isLoot(GRANITE));
   const want = {};
@@ -178,12 +197,12 @@ test('yield: ore / gem / valuable stone to the backpack at exactly the pickaxe y
   for (const [x, y] of ore) assert.equal(m.mat[y * 64 + x], 0);
   let gravel = 0;
   for (let y = 11; y <= 19; y++) for (let x = 11; x <= 16; x++) { const i = y * 64 + x; if (m.mat[i]) { assert.equal(m.mat[i], mi('gravel')); assert.equal(m.den[i], Math.round(255 * W.wedge.rubbleDen)); gravel++; } }
-  assert.equal(gravel, 54 - ore.length);
+  assert.equal(gravel, 36 - ore.length);
   assert.equal(m.mat[15 * 64 + 10], mi('gravel'), 'the hit seam is crushed too');
   assert.equal(m.mat[15 * 64 + 9], GRANITE); assert.equal(m.mat[5 * 64 + 13], GRANITE); assert.equal(m.mat[15 * 64 + 17], mi('gravel'), 'the far seam borders the block too: crushed'); assert.equal(m.mat[15 * 64 + 18], GRANITE, 'beyond it nothing');
   assert.ok(m.changed.some((v) => v), 'the delta sees the change');
   // Tarkka isku: 3 blows; Puhdas halkeama: about half the plain rock turns to gravel
-  const m2 = boxMine(), s2 = rich(); s2.player.upgrades.wedgeDepth = 15; s2.player.upgrades.swingPower = 10;
+  const m2 = boxMine(), s2 = rich(); s2.player.upgrades.wedgeDepth = 15; s2.player.upgrades.swingPower = 10;   // the full block: 78 <= 80
   assert.equal(hitsNeeded(s2), 3); assert.equal(hitsNeeded(rich()), 4); assert.equal(rubbleShareOf(rich()), 1); assert.equal(rubbleShareOf(s2), 0.5);
   assert.deepEqual([0, 1, 2].map(() => wedgeStrike(m2, s2, W, tg)), ['tap', 'tap', 'split']);
   let g2 = 0; for (let y = 11; y <= 19; y++) for (let x = 11; x <= 16; x++) if (m2.mat[y * 64 + x]) g2++;
@@ -191,8 +210,8 @@ test('yield: ore / gem / valuable stone to the backpack at exactly the pickaxe y
 });
 
 test('yield respects the backpack: a nearly full bag keeps what fits and the rest is reported lost, as with digging', () => {
-  const m = boxMine(), s = newGame(4); s.player.upgrades.wedgeDepth = 4; m.player.x = 13.8;
-  for (let y = 11; y <= 19; y++) for (let x = 11; x <= 16; x++) m.mat[y * 64 + x] = mi('iron');
+  const m = boxMine({ low: 16 }), s = newGame(4); s.player.upgrades.wedgeDepth = 4; m.player.x = 13.8;
+  for (let y = 11; y <= 16; y++) for (let x = 11; x <= 16; x++) m.mat[y * 64 + x] = mi('iron');
   s.backpack.items[mi('granite')] = Math.floor((capacity(s) - 2) / MATERIALS[mi('granite')].weight);
   const lost = []; const off = bus.on('pickup', (e) => lost.push(e.lost));
   const tg = { kind: 'cell', x: 10, y: 15, dx: 1, dy: 0, fault: true };
@@ -215,7 +234,7 @@ test('split determinism: the same mine, state and blows leave the same cells and
 });
 
 test('aim assist: the nearest exposed, visible seam in the aim fan; precise aim takes the exact line; the preview shows the block; the update swings and splits', () => {
-  const m = boxMine(), s = rich(); s.player.upgrades.wedgeDepth = 4;
+  const m = boxMine(), s = rich(); s.player.upgrades.wedgeDepth = 14;   // cap 78: the whole block with its seams
   m.player.x = 13.8; m.player.y = 29;                           // chest at y 24, in the tunnel under the box
   const up = { x: 13.8, y: 5 };
   const f = nearestFault(m, s, W, up);
@@ -292,4 +311,28 @@ test('needed minerals: the wedge lines are checked and there are 0 violations (w
     const rc = worldRecipe((i * 2654435761) >>> 0, code);
     for (const strict of [false, true]) { const r = neededMineralsReachable(rc, needs, { strict }); assert.ok(r.ok, `code ${code} seed ${i}: ${JSON.stringify(r.violations)}`); }
   }
+});
+
+test('review fix: a split rolls the Mythic drops per broken rock cell (as a blast does) and reports a lode struck by its loot', () => {
+  const iron = mi('iron');
+  const m = boxMine(), s = rich(); s.player.upgrades.wedgeDepth = 15;
+  s.mine.genVersion = 7; s.mine.deposits = { [iron]: { tier: 6, affixes: ['alkemia'] } };   // the home mine's Mythic rule: Alkemia of iron
+  m.halo = new Uint8Array(m.w * m.h);
+  for (let y = 11; y <= 19; y++) for (let x = 11; x <= 16; x++) m.halo[y * 64 + x] = iron;   // the halo over the whole block
+  m.mat[12 * 64 + 12] = iron;                                                                 // one loot cell, on a lode
+  m.lodes = [{ x0: 11, y0: 11, x1: 16, y1: 19, mat: iron, band: 'b-test', rarity: 1, n: 1, core: true, cells: [12 * 64 + 12] }];
+  s.mine.lodesSeen = [];
+  const lodes = []; const off = bus.on('lode', (e) => lodes.push(e));
+  const blk = splitBlock(m, 10, 15, blockCap(s), FROM);
+  assert.ok(blk.cells);
+  applySplit(m, s, W, blk, 10, 15);
+  off();
+  const loot = Math.round(yieldAmount(255, iron, {}) * 1000) / 1000;
+  assert.ok(s.backpack.items[iron] > loot + 10, 'Alkemia pays on the broken rock cells: ' + s.backpack.items[iron]);
+  for (let y = 11; y <= 19; y++) for (let x = 11; x <= 16; x++) if (x !== 12 || y !== 12) assert.equal(m.halo[y * 64 + x], 0, 'a halo cell pays once');
+  assert.equal(lodes.length, 1); assert.equal(lodes[0].band, 'b-test'); assert.deepEqual(s.mine.lodesSeen, ['b-test']);
+  // without the rule nothing extra drops
+  const m2 = boxMine(), s2 = rich(); s2.player.upgrades.wedgeDepth = 15; m2.mat[12 * 64 + 12] = iron;
+  applySplit(m2, s2, W, splitBlock(m2, 10, 15, 80, FROM), 10, 15);
+  assert.ok(Math.abs(s2.backpack.items[iron] - loot) < 1e-9);
 });

@@ -9,7 +9,7 @@ import { hash32 } from '../../shared/rng.js';
 import { touch } from './sand.js';
 import { revealCircle } from './fog.js';
 import { addItem } from './backpack.js';
-import { findTarget, hitStrength, yieldAmount, reportPickup, rollRockDrops, TREE_WOOD } from './dig.js';
+import { findTarget, hitStrength, yieldAmount, reportPickup, rollRockDrops, noteEventDug, TREE_WOOD } from './dig.js';
 import { mineLines } from './runtime6.js';
 import { canAfford, spend, costOf, inLevel, B_LADDER, B_PLATFORM, B_ROPE, B_SHAFT } from './build.js';
 import { ELEV } from './elevator.js';
@@ -238,8 +238,8 @@ export function explode(mine, state, c) {
   if (mine.fog) { revealCircle(mine, ccx, ccy, r + 1); mine.fog.pend = true; }
   // loot: ore / gem / valuable stone into the backpack, most valuable stack first (a nearly full pack keeps the best); ties by material id
   const worth = (m) => MATERIALS[m].price * gains.get(m);
-  for (const m of [...gains.keys()].sort((a, b) => worth(b) - worth(a) || a - b)) { const amount = gains.get(m), got = addItem(state, m, amount); reportPickup(m, MATERIALS[m].id, amount, got); }
-  if (drops) for (let m = 1; m < extra.length; m++) if (extra[m]) { const got = addItem(state, m, extra[m]); reportPickup(m, MATERIALS[m].id, extra[m], got); }
+  for (const m of [...gains.keys()].sort((a, b) => worth(b) - worth(a) || a - b)) { const amount = gains.get(m), got = addItem(state, m, amount); noteEventDug(mine, state, m, got); reportPickup(m, MATERIALS[m].id, amount, got); }
+  if (drops) for (let m = 1; m < extra.length; m++) if (extra[m]) { const got = addItem(state, m, extra[m]); noteEventDug(mine, state, m, got); reportPickup(m, MATERIALS[m].id, extra[m], got); }
   // structures: 50 % of the wood back to storage; the share of `built` that was spent on them is released. In a level: back into the backpack, `built` (home) untouched
   let wood = 0, backRope = 0;
   const lvl = inLevel(mine), home = lvl ? null : state.mine, back = lvl ? state.backpack : state.storage;

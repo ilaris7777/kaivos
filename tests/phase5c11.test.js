@@ -15,6 +15,10 @@ import { refundCharges } from '../js/mine/model/blast.js';
 import { canAfford, spend } from '../js/mine/model/build.js';
 import { lootFor } from '../js/mine/model/treasure.js';
 import { capacity, weight } from '../js/mine/model/backpack.js';
+import { hitCell } from '../js/mine/model/dig.js';
+import { explode } from '../js/mine/model/blast.js';
+import { TOOLS } from '../js/mine/data/tools.js';
+import { bridgeKeyOf, siteOf, frontierCells, reachedIslands } from '../js/map/model/bridges.js';
 import { hexOf, passableOf, codeOf, sitesOf } from '../js/map/model/mapApi.js';
 import { distance } from '../js/map/model/hex.js';
 import { checksum, GEN_VERSION, SURFACE_ROW, heightFor } from '../js/mine/model/gen.js';
@@ -151,7 +155,7 @@ test('canEnterEvent: on the hex, running, not visited, a minute left; one visit 
   beginEvent(st, ev);
   assert.equal(canEnterEvent(st, ev.q, ev.r).reason, 'inLevel');
   assert.deepEqual(eventRecord(st, ev.key), { visited: true, prize: false });
-  assert.deepEqual(st.level, { kind: 'event', q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed });
+  assert.deepEqual(st.level, { kind: 'event', q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed, dug: {} });
   endEvent(st);
   assert.equal(st.level, null); assert.equal(canEnterEvent(st, ev.q, ev.r).reason, 'visited');
   assert.deepEqual(eventLevelArgs(ev), { kind: 'event', seed: ev.seed, theme: ev.theme, tier: ev.tier });
@@ -231,17 +235,19 @@ test('the prize: tier multiplies the money; T2 gear only from Harvinainen up (ne
   assert.ok(g4 / 400 > 0.5 && g4 / 400 < 0.7, 'Eeppinen ~60 %: ' + g4 / 400);
 });
 
-test('the event shop: theme minerals at market price x (1 + bonus) from the backpack only; other minerals refused; rope and wood go into the backpack; steps as at home', () => {
+test('the event shop: theme minerals at market price, + bonus only on the units dug in this event; from the backpack only; other minerals refused; rope and wood go into the backpack; steps as at home', () => {
   const { st, ev } = onEvent(42, 3, 1000);
   beginEvent(st, ev);
   const K = EVENT_KINDS[ev.theme], mat = MAT_INDEX[K.buy[0]];
-  st.backpack.items[mat] = 10; st.storage.items[mat] = 10;
+  st.backpack.items[mat] = 10; st.storage.items[mat] = 10; st.level.dug[mat] = 10;
   const ref = json(st), plain = E.sell(ref, 'backpack', mat, 10);
   const rows = eventShopRows(st);
   assert.deepEqual(rows.map((r) => r.id), K.buy);
+  assert.equal(rows[0].dug, 10);
   assert.ok(Math.abs(rows[0].value - plain.gained * (1 + ev.bonus)) < 0.05);
   const m0 = st.money, res = sellTheme(st, mat);
   assert.equal(res.sold, 10); assert.ok(Math.abs(st.money - m0 - plain.gained * (1 + ev.bonus)) < 0.05, 'paid +' + ev.bonus * 100 + ' %');
+  assert.equal(st.level.dug[mat], undefined, 'the dug units are used up by the sale');
   assert.equal(st.backpack.items[mat], undefined); assert.equal(st.storage.items[mat], 10, 'the storage chest is not touched');
   st.backpack.items[MAT_INDEX.coal] = 5;
   assert.equal(sellTheme(st, MAT_INDEX.coal).sold, 0); assert.equal(st.backpack.items[MAT_INDEX.coal], 5);
@@ -269,4 +275,100 @@ test('records are pruned after KEEP_SLOTS slots; the clock text', () => {
   assert.equal(clockText(125), '2:05'); assert.equal(clockText(0.2), '0:01'); assert.equal(clockText(0), '0:00'); assert.equal(clockText(-3), '0:00');
   const ev = activeEvents(st)[0]; assert.ok(timeLeft(st, ev) > 0);
   assert.equal(codeOf(st), 1); assert.ok(eventCandidates(st)[0].length + eventCandidates(st)[1].length > 20);
+});
+
+test('review fix: the event bonus is paid only on units dug inside the event (min(sold, dug left)), never on minerals carried from home', () => {
+  const { st, ev } = onEvent(42, 3, 1000);
+  beginEvent(st, ev);
+  const mat = MAT_INDEX[EVENT_KINDS[ev.theme].buy[0]];
+  st.backpack.items[mat] = 10;                                   // carried in from home: nothing dug here
+  const ref = json(st), plain = E.sell(ref, 'backpack', mat, 10);
+  assert.equal(eventShopRows(st)[0].dug, 0);
+  assert.ok(Math.abs(eventShopRows(st)[0].value - plain.gained) < 0.01, 'no bonus in the row value');
+  let res = sellTheme(st, mat);
+  assert.equal(res.bonus, 0); assert.ok(Math.abs(res.gained - plain.gained) < 0.01);
+  // 10 in the pack, 4 of them dug here: the bonus covers 4 (the first 4 of the batch, at the plain market quote)
+  st.backpack.items[mat] = 10; st.level.dug[mat] = 4;
+  const ref2 = json(st), q4 = Number((E.quote(ref2, mat, 4)).toFixed(2));
+  res = sellTheme(st, mat, 6);
+  assert.equal(res.sold, 6); assert.ok(Math.abs(res.bonus - q4 * ev.bonus) < 0.02, res.bonus + ' vs ' + q4 * ev.bonus);
+  assert.equal(st.level.dug[mat], undefined);
+  res = sellTheme(st, mat); assert.equal(res.sold, 4); assert.equal(res.bonus, 0, 'the dug units were used up');
+});
+
+test('review fix: the event bonus comes from the plain market quote, never stacked on a merchant contract price', () => {
+  const { st, ev } = onEvent(42, 3, 1000);
+  beginEvent(st, ev);
+  const mat = MAT_INDEX[EVENT_KINDS[ev.theme].buy[0]];
+  st.backpack.items[mat] = 5; st.level.dug[mat] = 5;
+  const noDeal = json(st), base = E.quote(noDeal, mat, 5);
+  st.contracts = [{ mat, pct: 50, left: 600, unitsLeft: 100 }];
+  const withDeal = E.quote(json(st), mat, 5);
+  assert.ok(withDeal > base * 1.4, 'the contract raises the sale');
+  const res = sellTheme(st, mat);
+  assert.ok(Math.abs(res.bonus - base * ev.bonus) < 0.02, res.bonus + ' vs ' + base * ev.bonus);
+  assert.ok(Math.abs(res.gained - (withDeal + base * ev.bonus)) < 0.03);
+});
+
+test('review fix: digging and blasting inside an event level count the dug units (state.level.dug); at home nothing is counted', async () => {
+  const { st, ev } = onEvent(42, 3, 1000);
+  const lvl = await createMine(eventLevelArgs(ev));
+  beginEvent(st, ev);
+  st.player.upgrades.capacity = 50;
+  const mat = MAT_INDEX[EVENT_KINDS[ev.theme].buy[0]];
+  let at = -1;
+  for (let i = 0; i < lvl.mat.length && at < 0; i++) if (lvl.mat[i] === mat && !lvl.prot[i]) at = i;
+  assert.ok(at >= 0, 'the level holds the theme mineral');
+  const x = at % lvl.w, y = (at - x) / lvl.w;
+  for (let k = 0; k < 40 && lvl.mat[at] === mat; k++) hitCell(lvl, st, TOOLS.pickaxe, x, y, 1, 0);
+  assert.ok(st.backpack.items[mat] > 0);
+  assert.ok(Math.abs((st.level.dug[mat] || 0) - st.backpack.items[mat]) < 1e-6, 'every unit picked up here is counted');
+  // a blast's loot counts too
+  const before = st.level.dug[mat] || 0, pack0 = st.backpack.items[mat] || 0;
+  let bt = -1;
+  for (let i = 0; i < lvl.mat.length && bt < 0; i++) if (lvl.mat[i] === mat && !lvl.prot[i] && Math.abs(i - at) > lvl.w * 6) bt = i;
+  if (bt >= 0) {
+    const bx = bt % lvl.w, by = (bt - bx) / lvl.w;
+    lvl.charges = [{ x: bx, y: by, fuse: 1, n: 1 }];
+    explode(lvl, st, lvl.charges[0]);
+    assert.ok(Math.abs(((st.level.dug[mat] || 0) - before) - ((st.backpack.items[mat] || 0) - pack0)) < 1e-6, 'blast pickups counted');
+    assert.ok((st.level.dug[mat] || 0) > before);
+  }
+  // the home mine: nothing counted
+  const home = { ...lvl, kind: 'home' }; const d0 = JSON.stringify(st.level.dug);
+  let hm = -1; for (let i = 0; i < home.mat.length && hm < 0; i++) if (home.mat[i] && MATERIALS[home.mat[i]].price > 0 && !home.prot[i]) hm = i;
+  hitCell(home, st, TOOLS.pickaxe, hm % home.w, Math.floor(hm / home.w), 1, 0);
+  assert.equal(JSON.stringify(st.level.dug), d0);
+});
+
+test('review fix: on an island map a bridge built while a slot runs never moves its events (the slot is pinned to the bridges of its start)', () => {
+  let checked = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const st = game(seed, 2);
+    st.stats.playMs = 3 * EVENT.SLOT_MS + 1000;
+    const before = activeEvents(st).map((e) => [e.key, e.q, e.r]);
+    assert.ok(st.map.events['3'] && st.map.events['2'], 'the running slots are pinned');
+    assert.deepEqual(st.map.events['3'], { bridges: 0 });
+    // build bridges from the start island (whatever sites there are), as the game would
+    for (let k = 0; k < 3; k++) {                                 // build real bridge sites out of the reached islands, as the game would
+      const reached = reachedIslands(st), opts = [];
+      for (const c of reached) for (const f of frontierCells(st)) { const key = bridgeKeyOf(c, f); if (key && siteOf(st, key)) opts.push(key); }
+      if (!opts.length) break;
+      st.map.bridges = [...(st.map.bridges || []), opts.sort()[0]];
+    }
+    const nb = st.map.bridges.length;
+    const noPin = json(st); noPin.map.events = {};
+    if (JSON.stringify(eventsAt(noPin, st.stats.playMs).map((e) => [e.key, e.q, e.r])) !== JSON.stringify(before)) checked++;   // without the pin they would have moved
+    assert.deepEqual(activeEvents(st).map((e) => [e.key, e.q, e.r]), before, 'seed ' + seed);
+    assert.deepEqual(eventsAt(json(st), st.stats.playMs).map((e) => [e.key, e.q, e.r]), before, 'a save round trip keeps the pin');
+    // the next slot sees the new land
+    st.stats.playMs = 4 * EVENT.SLOT_MS + 1000; activeEvents(st);
+    assert.equal(st.map.events['4'].bridges, nb);
+    // pins survive the sanitizer, junk pins are dropped, records unchanged
+    const clean = sanitizeEvents({ ...st.map.events, '9': { bridges: -1 }, '10': { bridges: 'x' }, '11': null, '3.0': { visited: true, prize: true } });
+    assert.deepEqual(clean['4'], { bridges: nb }); assert.ok(!('9' in clean) && !('10' in clean) && !('11' in clean)); assert.deepEqual(clean['3.0'], { visited: true, prize: true });
+  }
+  assert.ok(checked >= 4, 'without pins the bridges would move running events: ' + checked);
+  // continents write no pins
+  const c = game(3, 1); c.stats.playMs = 2 * EVENT.SLOT_MS; activeEvents(c); assert.deepEqual(c.map.events, {});
 });

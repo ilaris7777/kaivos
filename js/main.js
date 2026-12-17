@@ -369,13 +369,18 @@ function exitLevel(opts = {}) {
 }
 // ---------- the mineral cache (chunk 11b): the loadout over the map, the end screen ----------
 let hoardUi = null;
+const HOARD_STARTING = { close() {} };          // hoardUi while "Aloita" builds the cache level (enterLevel is async)
 function openHoardUi(q, r) {
   if (hoardUi || homeMine || state.scene !== 'map') return false;
   const c = canEnterHoard(state, q, r);
   if (!c.ok) return false;
   hoardUi = openHoardLoadout(shopRoot, { state, tier: c.tier,
     onCancel: () => { hoardUi = null; },                                  // "Peru": nothing is used
-    onStart: (alloc) => { hoardUi = null; enterLevel('hoard', q, r, { alloc }).then((ok) => { if (!ok) toast('mine.hoard.fail'); }); } });
+    onStart: (alloc) => {                                                 // "Aloita": the sentinel holds the slot until the level is built, so no second loadout opens meanwhile
+      hoardUi = HOARD_STARTING;
+      const done = () => { if (hoardUi === HOARD_STARTING) hoardUi = null; };
+      enterLevel('hoard', q, r, { alloc }).then((ok) => { done(); if (!ok) toast('mine.hoard.fail'); }, (e) => { done(); console.warn('hoard: enter failed', e); toast('mine.hoard.fail'); });
+    } });
   return true;
 }
 function showHoardResult(key) {
@@ -460,6 +465,7 @@ function simStep() {
   if (regenerating) return;                     // mine is being rebuilt: no menus, interaction or new builds meanwhile
   if (inp.pause && performance.now() - closedAt < 200) inp.pause = false;
   if (inp.pause) { if (overlay) closeOverlay(); else openPause(); }
+  else if (mine.kind === 'hoard') { /* a mineral cache: no inventory or crafting menu (they would stop the sim and with it the cache clock) */ }
   else if (inp.inventory) { if (overlay && overlay.kind === 'inventory') closeOverlay(); else openInv(); }
   else if (inp.craft) { if (overlay && overlay.kind === 'craft') closeOverlay(); else openCraftMenu(); }
   if (overlay) return;
@@ -647,7 +653,7 @@ async function boot() {
   let perkN = 0;
   announcePerks(state, (key, vars) => { const k = ++perkN; setTimeout(() => toast(key, vars), 1200 * k); });   // old saves: one toast per perk already reached (level >= 10), one at a time; remembered in uiMemory
   if (state.scene === 'map') showMap(); else syncMode();
-  if (crashed.length) { if (state.scene !== 'map') showMap(); showHoardResult(crashed[0]); }
+  if (crashed.length) { if (state.scene !== 'map') showMap(); try { showHoardResult(crashed[0]); } catch (e) { hoardUi = null; console.warn('hoard: end screen failed', e); } }   // a bad record never stops the boot
   requestAnimationFrame(frame);
   window.__game = { slots, saver, get state() { return state; }, get mine() { return mine; }, get homeMine() { return homeMine; }, get renderer() { return renderer; }, save, showMap, enterLevel, exitLevel,
     genBiome(biome, seed = 4242, all = true, features = null) { return regenerate(seed, { biome, all, features }); },   // debug / smoke tests: a fresh mine of a biome, every mineral unlocked

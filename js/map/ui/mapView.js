@@ -25,7 +25,7 @@ import { wandererAt } from '../model/wanderer.js';
 import { openWanderer } from './wandererView.js';
 import { bus } from '../../shared/bus.js';
 import { canEnter, visitRecord } from '../../mine/model/level.js';
-import { activeEvents, eventAt, timeLeft, eventRecord } from '../model/events.js';
+import { activeEvents, eventAt, timeLeft, eventRecord, pinEvents } from '../model/events.js';
 import { canEnterEvent } from '../../mine/model/eventLevel.js';
 import { canEnterHoard } from '../../mine/model/hoard.js';
 import { hoardTier, hoardRecord, isHoardUsed } from '../model/hoardMap.js';
@@ -300,6 +300,7 @@ export function openMap(root, ctx) {
     if (c.reason === 'money') box.appendChild(el('div', 'note', t('bridge.needMoney', { n: fmt(Math.ceil(c.price - state.money)) })));
     const btn = el('button', 'mpv-btn go', t('bridge.build')); btn.type = 'button'; btn.disabled = !c.ok || !!anim || !!buildAnim;
     btn.addEventListener('click', () => {
+      pinEvents(state);                          // the running events keep the land they were placed on (a bridge never moves them)
       const pos = state.map.pos, res = buildBridge(state, site.key);
       if (!res.ok) { updateUi(); return; }
       bus.emit('sfx', { id: 'bridge' });

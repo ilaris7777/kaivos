@@ -272,6 +272,20 @@ export function lodeContact(mine, state, x0, y0, x1, y1, hit) {
     bus.emit('lode', { band: L.band, mat: L.mat, rarity: L.rarity, n: L.n, core: !!L.core });
   }
 }
+/** lodeContact for cells removed outside hitCell (the wedge's split): `hit` = { i: [cells], m: [their minerals] }. */
+export function lodeContactCells(mine, state, x0, y0, x1, y1, hit) {
+  if (!mine.lodes || !mine.lodes.length) return;
+  removedBuf.fill(0);
+  for (const m of hit.m) removedBuf[m] = 1;
+  lodeContact(mine, state, x0, y0, x1, y1, hit);
+}
+/** An event level (chunk 11) counts what was dug inside it (state.level.dug[mat]): only those units earn the event shop's bonus. */
+export function noteEventDug(mine, state, m, got) {
+  const lv = state.level;
+  if (!(got > 0) || typeof m !== 'number' || !mine || mine.kind !== 'event' || !lv || lv.kind !== 'event') return;
+  const d = lv.dug || (lv.dug = {});
+  d[m] = Math.round(((d[m] || 0) + got) * 1000) / 1000;
+}
 
 /** Perform one hit with `tool` centred on cell (tx,ty), ellipse oriented along (dx,dy). Returns 'bounce' | 'ok'. */
 export function hitCell(mine, state, tool, tx, ty, dx, dy) {
@@ -322,11 +336,13 @@ export function hitCell(mine, state, tool, tx, ty, dx, dy) {
       continue;
     }
     const got = addItem(state, m, amount);
+    noteEventDug(mine, state, m, got);
     if (hold) queuePickup(mine, m, MATERIALS[m].id, amount, got); else reportPickup(m, MATERIALS[m].id, amount, got);
   }
   if (drops) for (let m = 1; m < extraBuf.length; m++) {
     if (!extraBuf[m]) continue;
     const amount = extraBuf[m], got = addItem(state, m, amount);
+    noteEventDug(mine, state, m, got);
     if (hold) queuePickup(mine, m, MATERIALS[m].id, amount, got); else reportPickup(m, MATERIALS[m].id, amount, got);
   }
   return 'ok';

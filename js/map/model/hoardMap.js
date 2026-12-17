@@ -9,6 +9,7 @@ import { hexOf, sitesOf, codeOf, seedOf, qualityDistOf, islandsOf, islandHexesOf
 import { HOARD_TIER, HOARD_GUARANTEE_TIER, TIER_MAX } from '../data/quality.js';
 import { hash32 } from '../../shared/rng.js';
 import { key } from './hex.js';
+import { MATERIALS } from '../../mine/data/materials.js';
 
 export const HOARD_TYPE = 'mineralCache';
 const SALT = 0x4b0a;
@@ -66,7 +67,10 @@ const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 function cleanMap(raw, int = false) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-  for (const k of Object.keys(raw)) { if (!/^\d{1,3}$/.test(k)) continue; const v = num(Number(raw[k])); if (v > 0) out[k] = int ? Math.min(99999, Math.floor(v)) : Math.round(v * 1000) / 1000; }
+  for (const k of Object.keys(raw)) {
+    if (!/^\d{1,3}$/.test(k) || !MATERIALS[k] || !(MATERIALS[k].price > 0)) continue;   // a mineral id this version does not know (or that does not sell) is dropped: the end screen reads MATERIALS[m]
+    const v = num(Number(raw[k])); if (v > 0) out[k] = int ? Math.min(99999, Math.floor(v)) : Math.round(v * 1000) / 1000;
+  }
   return out;
 }
 /** map.hoards sanitized (migrate): whole-hex keys, records { used: true, tier 1..6, alloc { mat: 1..6 }, plan { mat: seeded cells }, run { units, cells, host, best, t }, res null | { reason, t } }. */

@@ -295,9 +295,9 @@ export default {
   // ---- event shop (phase 5, chunk 11)
   'shop.event.title': 'Tapahtuman kauppa',
   'shop.event.left': 'aikaa {t}',
-  'shop.event.buys': 'Ostaa teemamineraalit (+{p} % markkinahinnasta)',
+  'shop.event.buys': 'Ostaa teemamineraalit (täältä kaivetuista +{p} % markkinahinnasta)',
   'shop.event.unit': '{p} $/kpl',
-  'shop.event.have': 'Repussa {n} · yhteensä {v} $',
+  'shop.event.have': 'Repussa {n} (täältä kaivettu {d}) · yhteensä {v} $',
   'shop.event.haveNone': 'Ei repussa',
   'shop.event.sell': 'Myy',
   'shop.event.sold': 'Myit {n} {name}: {g} $ (bonus {b} $)',

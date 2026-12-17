@@ -1,12 +1,12 @@
 // Event level scene (phase 5, chunk 11). Pure, DOM-free state helpers around the event generator (genEvent.js) and the map events (map/model/events.js).
 //
-// The level machinery of the abandoned mine (model/level.js) with kind 'event': state.level = { kind: 'event', q, r, key, theme, tier, bonus, end, seed } while the
+// The level machinery of the abandoned mine (model/level.js) with kind 'event': state.level = { kind: 'event', q, r, key, theme, tier, bonus, end, seed, dug } while the
 // player is inside; it is runtime only (saveView writes "on the map at that hex", saveTarget writes the HOME mine's delta, the level's terrain is never saved), so a
 // save made inside an event loads on the map with the home mine intact. One visit per event (map.events[key].visited is written on the way in): a reload does not
 // resume, the rebuilt level would have its dug cells back.
 // The clock: the level ends at the event's end in play time (state.stats.playMs, which stops behind menus and the pause screen). Then the player is pulled out to the
 // map on the same hex; the backpack is never touched (whatever was dug is kept, even over a full pack).
-// Inside: the shop on the surface buys the theme minerals at market price x (1 + bonus) and sells steps, rope and wood (into the backpack: the home storage chest is
+// Inside: the shop on the surface buys the theme minerals at market price, + bonus x the plain market price on the units dug inside this event (state.level.dug) and sells steps, rope and wood (into the backpack: the home storage chest is
 // out of reach); one prize chest with the event's tier (decision 4b); dynamite is allowed; no storage chest, museum, beacons or elevator.
 import { EVENT_KINDS } from '../../map/data/events.js';
 import { eventAt, eventRecord, pruneEvents, timeLeft } from '../../map/model/events.js';
@@ -15,6 +15,7 @@ import { MAT_INDEX } from '../data/materials.js';
 import { openChest, nearChest } from './treasure.js';
 import { chestTier } from '../../map/model/quality.js';
 import * as E from '../../shop/model/economy.js';
+import * as M from '../../shop/model/market.js';
 import { freeWeight, stackWeight } from './backpack.js';
 import { markSeen } from '../../shop/model/museum.js';
 
@@ -47,7 +48,7 @@ export const eventLevelArgs = (ev) => ({ kind: EVENT_LEVEL_KIND, seed: ev.seed, 
 export function beginEvent(state, ev) {
   const recs = pruneEvents(state);
   const rec = recs[ev.key] = { visited: true, prize: false };
-  state.level = { kind: EVENT_LEVEL_KIND, q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed };
+  state.level = { kind: EVENT_LEVEL_KIND, q: ev.q, r: ev.r, key: ev.key, theme: ev.theme, tier: ev.tier, bonus: ev.bonus, end: ev.end, seed: ev.seed, dug: {} };
   return rec;
 }
 /** Leave the event level (the visit stays used). The backpack, money and every record stay as they are. */
@@ -78,20 +79,37 @@ export function openEventPrize(state, mine) {
 }
 
 // ---------- the event shop ----------
-/** The minerals the open event's shop buys: [{ mat (index), id, have (backpack), unit (price now incl. the bonus), value (the whole stack incl. the bonus) }]. */
+/** Units of a mineral dug inside the open event level and not yet sold to its shop (only these earn the event bonus; minerals carried in from home sell at the plain market price). */
+export function dugLeft(state, mat) {
+  const lv = state.level, d = lv && lv.kind === EVENT_LEVEL_KIND && lv.dug;
+  return d ? Math.max(0, Number(d[mat]) || 0) : 0;
+}
+/** The event bonus on n units: bonus x the plain market quote (supply pressure, no price contract, no museum bonus), so it never stacks on a merchant's contract price. */
+const bonusOn = (state, mat, n) => (n > 0 ? r2(M.quote(state, mat, n, null) * state.level.bonus) : 0);
+/**
+ * The minerals the open event's shop buys: [{ mat (index), id, have (backpack), dug (of those, dug here: they earn the bonus), unit (price of the next unit, incl. the
+ * bonus while dug units are left), value (the whole stack: the market sale + the bonus on the dug part) }].
+ */
 export function eventShopRows(state) {
   const lv = state.level, K = lv && EVENT_KINDS[lv.theme];
   if (!K) return [];
   return K.buy.map((id) => {
-    const mat = MAT_INDEX[id], have = state.backpack.items[mat] || 0;
-    return { mat, id, have, unit: r2(E.unitPrice(state, mat) * (1 + lv.bonus)), value: r2(E.quote(state, mat, have) * (1 + lv.bonus)) };
+    const mat = MAT_INDEX[id], have = state.backpack.items[mat] || 0, dug = Math.min(have, dugLeft(state, mat));
+    return { mat, id, have, dug, unit: r2(E.unitPrice(state, mat) + (dug > 0 ? M.unitPrice(state, mat, null) * lv.bonus : 0)), value: r2(E.quote(state, mat, have) + bonusOn(state, mat, dug)) };
   });
 }
-/** Sell up to n of a theme mineral from the backpack: the market sale (supply pressure, contracts and the museum bonus as at home) plus the event bonus on top. -> { sold, gained, bonus } */
+/**
+ * Sell up to n of a theme mineral from the backpack: the market sale (supply pressure, contracts and the museum bonus as at home) plus the event bonus on the units
+ * dug inside this event (state.level.dug, used up by the sale; the bonus comes from the plain market quote). -> { sold, gained, bonus }
+ */
 export function sellTheme(state, mat, n = Infinity) {
   const lv = state.level, K = lv && EVENT_KINDS[lv.theme];
-  if (!K || !K.buy.some((id) => MAT_INDEX[id] === Number(mat))) return { sold: 0, gained: 0, bonus: 0 };
-  const res = E.sell(state, 'backpack', Number(mat), n), bonus = r2(res.gained * lv.bonus);
+  mat = Number(mat);
+  if (!K || !K.buy.some((id) => MAT_INDEX[id] === mat)) return { sold: 0, gained: 0, bonus: 0 };
+  const sell = Math.min(state.backpack.items[mat] || 0, n), b = Math.min(sell, dugLeft(state, mat));
+  const bonus = bonusOn(state, mat, b);                    // quoted before the sale moves the supply pressure
+  const res = E.sell(state, 'backpack', mat, n);
+  if (b > 0 && lv.dug) { const left = Math.round((lv.dug[mat] - b) * 1000) / 1000; if (left > 1e-9) lv.dug[mat] = left; else delete lv.dug[mat]; }
   state.money = r2(state.money + bonus);
   return { sold: res.sold, gained: r2(res.gained + bonus), bonus };
 }

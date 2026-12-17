@@ -2,7 +2,7 @@
 //
 // Clock: game play time, state.stats.playMs (see map/data/events.js: it does not run while the game is closed, paused, behind a menu or on the hex map).
 // Slot s = floor(playMs / SLOT_MS). The events of slot s are a pure function of (map seed, s) and of the map itself (map code; on an island map the land that the
-// built bridges reach): 1 or 2 events start when the slot starts and last 15-25 min (so the last minutes of a slot may have none). A long event of slot s - 1 still runs at the start of slot s; slots of
+// bridges built when the slot was first seen reach: a bridge built later never moves a running event): 1 or 2 events start when the slot starts and last 15-25 min (so the last minutes of a slot may have none). A long event of slot s - 1 still runs at the start of slot s; slots of
 // opposite parity use disjoint hex sets, so two running events never share a hex, and at most EVENT.MAX_ACTIVE run at once (a later event of the new slot waits
 // its turn: it is dropped while the old one still takes a place).
 // Placement: a free passable hex (no find of any layer, never home, never a pier or the sea) at distance MIN_D or more; continents: within MAX_D and reachable
@@ -10,11 +10,10 @@
 // Themes: only kinds whose minerals this map type has (meteor shower needs a crater biome: map codes 2 and 3; glacier melt needs fells: codes 2 and 3, or a
 // classic map with a fells site).
 //
-// state.map.events = { [key]: { visited: true, prize: boolean } }: key = 'slot.j'. Written when the player goes in (one visit per event) and when the prize chest is
+// state.map.events = { [key]: { visited: true, prize: boolean } }: key = 'slot.j' (plus, on island maps, the slot pins '<slot>': { bridges: n }, see pinEvents). Written when the player goes in (one visit per event) and when the prize chest is
 // opened (one prize per event). Records of slots older than KEEP_SLOTS are dropped (they can never be active again).
 import { EVENT, EVENT_KINDS, EVENT_ORDER } from '../data/events.js';
 import { hexOf, passableOf, codeOf, seedOf, sitesOf } from './mapApi.js';
-import { bridgesVersion } from './bridges.js';
 import { distance, neighbors, key } from './hex.js';
 import { hash32 } from '../../shared/rng.js';
 
@@ -35,11 +34,16 @@ export const kindsFor = (w) => EVENT_ORDER.filter((id) => kindAvailable(w, id));
 
 // ---------- placement ----------
 const candCache = new Map();
-/** Candidate hexes of a world (deterministic order), split by hex parity: [even, odd]. Cached per seed, map code and (islands) bridges version. */
-export function eventCandidates(w) {
-  const S = seedOf(w) >>> 0, code = codeOf(w), isl = code === 2, ck = S + ':' + code + ':' + (isl && typeof w === 'object' ? bridgesVersion(w) : 0);
+const bridgeList = (w) => (w && typeof w === 'object' && w.map && Array.isArray(w.map.bridges) ? w.map.bridges : []);
+/**
+ * Candidate hexes of a world (deterministic order), split by hex parity: [even, odd]. On an island map the land reached over `bridges` (default: the bridges built
+ * now; slotEvents passes the bridges the slot was pinned to). Cached per seed, map code and (islands) bridge list.
+ */
+export function eventCandidates(w, bridges = null) {
+  const S = seedOf(w) >>> 0, code = codeOf(w), isl = code === 2, list = isl ? (bridges || bridgeList(w)) : [], ck = S + ':' + code + ':' + list.join(';');
   let c = candCache.get(ck);
   if (c) return c;
+  if (isl && typeof w === 'object') w = { seed: w.seed, map: { version: w.map && w.map.version, bridges: list } };   // the map as those bridges make it (passableOf reads map.bridges)
   const seen = new Set([key(0, 0)]), queue = [HOME], out = [[], []];
   for (let i = 0; i < queue.length && seen.size < EVENT.REACH_CAP; i++) {
     const h = queue[i];
@@ -70,13 +74,35 @@ function pickKind(w, S, slot, j, avoid = null) {
   return ids[ids.length - 1];
 }
 
+// ---------- island maps: the bridges a slot was placed with ----------
+// A bridge built while a slot runs must not re-index its candidate list (that would move a running event). The first time a slot is seen running on an island
+// map (activeEvents -> pinEvents) the number of bridges built then is written as map.events['<slot>'] = { bridges: n }; the slot's placement reads the first n
+// bridges of the list (bridges are kept in build order, so that prefix is the reached land of that moment). A slot without a pin (continents, or never seen yet)
+// uses the bridges of now. Pins are pruned with the visit records (KEEP_SLOTS).
+const pinOf = (w, slot) => { const p = w && typeof w === 'object' && w.map && w.map.events && w.map.events[String(slot)]; return p && Number.isInteger(p.bridges) ? p.bridges : null; };
+/** The bridges list slot `slot` places its events with (null on a continent: they do not matter there). */
+export function slotBridges(w, slot) {
+  if (codeOf(w) !== 2) return null;
+  const all = bridgeList(w), n = pinOf(w, slot);
+  return n === null || n >= all.length ? all : all.slice(0, Math.max(0, n));
+}
+/** Pin the running slots (this one and the last) of an island map to the bridges built now, once per slot. Returns true when a pin was written. */
+export function pinEvents(state) {
+  if (!state || typeof state !== 'object' || !state.map || codeOf(state) !== 2) return false;
+  const s = slotOf(playOf(state)), need = [s - 1, s].filter((slot) => slot >= 0 && pinOf(state, slot) === null);
+  if (!need.length) return false;
+  const recs = pruneEvents(state), n = bridgeList(state).length;
+  for (const slot of need) recs[String(slot)] = { bridges: n };
+  return true;
+}
+
 /**
  * The events of one slot (pure): [{ key, slot, j, q, r, theme, tier, bonus, up, start, end, seed }], start / end in playMs. An event whose hex could not be placed
  * (no candidate left) is left out.
  */
 export function slotEvents(w, slot) {
   slot = Math.max(0, Math.floor(slot));
-  const S = seedOf(w) >>> 0, cand = eventCandidates(w)[slot & 1], out = [];
+  const S = seedOf(w) >>> 0, cand = eventCandidates(w, slotBridges(w, slot))[slot & 1], out = [];
   const n = 1 + (u(S, slot, 1) < EVENT.TWO_CHANCE ? 1 : 0);
   const taken = new Set();
   for (let j = 0; j < n; j++) {
@@ -105,7 +131,7 @@ export function eventsAt(w, playMs) {
 }
 const playOf = (state) => (state && state.stats && Number(state.stats.playMs)) || 0;
 /** The events running now in a game. */
-export const activeEvents = (state) => eventsAt(state, playOf(state));
+export const activeEvents = (state) => { pinEvents(state); return eventsAt(state, playOf(state)); };
 /** The running event on hex (q, r), or null. */
 export function eventAt(state, q, r) { return activeEvents(state).find((e) => e.q === q && e.r === r) || null; }
 /** Milliseconds of play time an event has left now (0 when over). */
@@ -121,11 +147,16 @@ export function pruneEvents(state) {
   for (const k of Object.keys(ev)) if (Number(k.split('.')[0]) < min) delete ev[k];
   return ev;
 }
-/** map.events sanitized (migrate): keys 'slot.j' with whole slot >= 0 and j in 0..1, records { visited: true, prize: boolean }. */
+/** map.events sanitized (migrate): keys 'slot.j' with whole slot >= 0 and j in 0..1, records { visited: true, prize: boolean }; island pins 'slot' -> { bridges: whole n >= 0 }. */
 export function sanitizeEvents(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const k of Object.keys(raw)) {
+    if (/^\d{1,9}$/.test(k) && raw[k] && typeof raw[k] === 'object') {   // a slot's bridge pin (island maps)
+      const n = Number(raw[k].bridges);
+      if (Number.isInteger(n) && n >= 0 && n <= 99999) out[k] = { bridges: n };
+      continue;
+    }
     if (!/^\d{1,9}\.[01]$/.test(k) || !raw[k] || typeof raw[k] !== 'object') continue;
     out[k] = { visited: true, prize: raw[k].prize === true };
   }
