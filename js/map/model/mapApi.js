@@ -2,17 +2,17 @@
 // dispatched on the map code (state.map.version): 1 = classic continent (the frozen hexAt* layers of mapgen.js), 2 = Saaristo, 3 = Manner (new generators
 // plug in with registerMapGenerator; until one is registered a code falls back to the classic layers, so no save ever breaks).
 // `w` = the world: a state (seed + map.version) or a bare seed number (= code 1; used by seed-only helpers and tests). The hot path allocates nothing.
-import { hexAtBase, hexAtFull, hexAtFells, allBiomeSites, specialSites, abandonedSite, fellsSite, cacheSites } from './mapgen.js';
+import { hexAtBase, hexAtFull, hexAtWorkshop, allBiomeSites, specialSites, abandonedSite, fellsSite, cacheSites, workshopSite } from './mapgen.js';
 import { qualityAt as qualityV1 } from './qualityV1.js';
 import { astar } from './astar.js';
 
 // A generator impl: { hex(seed,q,r), full?(seed,q,r), passable?(seed,q,r,w), quality?(seed,q,r), sites?(seed), path?(seed,from,to,w) } (only hex is required). `w` = the world (a state or a bare seed) so the islands can honour state.map.bridges.
 const V1 = {
-  hex: hexAtFells,                                     // the game's hex (the fells layer included)
+  hex: hexAtWorkshop,                                  // the game's hex (the fells layer and, on top, the workshop layer of chunk 10 included)
   full: hexAtFull,                                     // the hex without the fells tint: the biome of a level / claim scene
   passable: (seed, q, r) => hexAtBase(seed, q, r).passable,   // passability is the base terrain; no overlay changes it
   quality: qualityV1,
-  sites: (seed) => ({ biome: allBiomeSites(seed), special: specialSites(seed), abandoned: abandonedSite(seed), fells: fellsSite(seed), cache: cacheSites(seed) }),
+  sites: (seed) => ({ biome: allBiomeSites(seed), special: specialSites(seed), abandoned: abandonedSite(seed), fells: fellsSite(seed), cache: cacheSites(seed), workshop: workshopSite(seed) }),
 };
 const GEN = [null, V1, V1, V1];                        // by map code; index 0 unused
 
@@ -38,7 +38,7 @@ export function fullHexOf(w, q, r) { const g = genOf(w); return (g.full || g.hex
 export function passableOf(w, q, r) { const g = genOf(w); return g.passable ? g.passable(seedOf(w), q, r, w) : g.hex(seedOf(w), q, r).passable; }
 /** Hexes from (excluding) `from` to (including) `to` over passable hexes; [] when unreachable. */
 export function pathOf(w, from, to) { const g = genOf(w); return g.path ? g.path(seedOf(w), from, to, w) : astar((q, r) => passableOf(w, q, r), from, to); }
-/** The sites of a world's landmarks (per generator; the classic one: biome, special, abandoned, fells, cache). {} when the generator lists none. */
+/** The sites of a world's landmarks (per generator; the classic one: biome, special, abandoned, fells, cache, workshop). {} when the generator lists none. */
 export function sitesOf(w) { const g = genOf(w); return g.sites ? g.sites(seedOf(w)) : {}; }
 /** The island-map extras of a world's generator (bridge sites, silhouettes, the hexes of an island): { site(seed, A, B), silhouette(seed, a, b), cell(seed, a, b), islandHexes(seed, q, r) } or null (continents). Kept behind the API so the pure model never imports the generator itself. */
 export function islandsOf(w) { return genOf(w).islands || null; }

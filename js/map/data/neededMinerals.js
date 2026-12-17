@@ -1,7 +1,7 @@
 // Kartta 2 (K2), the needed-minerals rule (user's condition, plan Q4): every mineral that something important consumes, where it can be obtained, and by when it must be reachable.
 // Derived from the live data (upgrade lines, elevator kit, gadget minerals, the material list) so a new upgrade is picked up without editing this file; the planned late sinks
 // (phase 5) are listed in PLANNED below. Pure: no state.
-import { LINES, TOOL_LINES, maxLevelOf } from '../../shop/data/upgrades.js';
+import { LINES, TOOL_LINES, WORKSHOP_LINES, maxLevelOf } from '../../shop/data/upgrades.js';
 import { ELEV } from '../../mine/model/elevator.js';
 import { GADGET_MATS, upgradeTable } from '../../shop/model/economy.js';
 import { MATERIALS, MAT_INDEX, matBiome } from '../../mine/data/materials.js';
@@ -16,11 +16,10 @@ export const MIN_EXPECTED = 1.5;                 // fewer expected random finds 
 /** Extra hexes after the first site of a biome before the mineral itself is there (diamond: the guaranteed pipe lies within 3 of the first volcanic site). */
 export const SITE_EXTRA_D = { diamond: 3, kimberlite: 3 };
 
-/** Planned sinks that are not in the code yet (vaihe5 chunk 10: Timanttikärki costs diamonds + topaz). */
-export const PLANNED = [
-  { mat: 'diamond', by: 'Timanttikärki (suunniteltu)', stage: 'late' },
-  { mat: 'topaz', by: 'Timanttikärki (suunniteltu)', stage: 'late' },
-];
+/** Planned sinks that are not in the code yet. (Chunk 10's Timanttikärki diamonds + topaz are live now: they come from WORKSHOP_LINES below.) */
+export const PLANNED = [];
+/** The Mestaripaja lines (chunk 10) are late sinks: a workshop lies at distance 12 or more and the lines open one per claimed workshop. */
+export const WORKSHOP_STAGE = 'late';
 
 const STAGE_ORDER = ['early', 'mid', 'late'];
 const earlier = (a, b) => (STAGE_ORDER.indexOf(a) <= STAGE_ORDER.indexOf(b) ? a : b);
@@ -55,6 +54,7 @@ export function neededMinerals() {
   }
   for (const m of Object.keys(ELEV.price)) if (m !== 'money') add(m, 'hissi', 'early');
   for (const m of Object.keys(GADGET_MATS)) add(m, 'varuste', 'mid');
+  for (const [line, d] of Object.entries(WORKSHOP_LINES)) for (const m of d.mats) add(m.id, line + ' (Mestaripaja)', WORKSHOP_STAGE);
   for (const p of PLANNED) add(p.mat, p.by, p.stage);
   for (const m of MATERIALS) if (m.price > 0) add(m.id, 'museo', 'late');   // the museum takes every sellable mineral, filler included (= museum.js SPECIMENS)
   return [...out.values()].sort((a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage) || a.mat.localeCompare(b.mat));

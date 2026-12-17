@@ -226,10 +226,10 @@ test('input: right mouse fires the hook (no longer jumps); W reels (jump but no 
 });
 
 test('save v11: v10 saves migrate (gadgets, Pituus line), junk is repaired, the hook is a buyable tool id', () => {
-  assert.equal(SAVE_VERSION, 21);
+  assert.equal(SAVE_VERSION, 22);
   const old = newGame(5); old.v = 10; delete old.player.gadgets; delete old.player.upgrades.hookLen; old.money = 321; old.player.owned = ['drill'];
   const out = migrate({ v: 10, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 21); assert.deepEqual(out.player.gadgets, { scanner: false, thermometer: true, depthGauge: true }); assert.equal(out.player.upgrades.hookLen, 0); assert.equal(out.money, 321); assert.deepEqual(out.player.owned, ['drill']);
+  assert.equal(out.v, 22); assert.deepEqual(out.player.gadgets, { scanner: false, thermometer: true, depthGauge: true }); assert.equal(out.player.upgrades.hookLen, 0); assert.equal(out.money, 321); assert.deepEqual(out.player.owned, ['drill']);
   assert.deepEqual(newGame(1).player.gadgets, { scanner: false, thermometer: false, depthGauge: false });
   const bad = newGame(6); bad.player.gadgets = { scanner: 'yes', other: true }; bad.player.upgrades.hookLen = 99; bad.player.owned = ['hook', 'nope'];
   const fixed = migrate({ v: 11, state: JSON.parse(JSON.stringify(bad)) });
@@ -237,7 +237,7 @@ test('save v11: v10 saves migrate (gadgets, Pituus line), junk is repaired, the 
   const ok = newGame(7); ok.player.gadgets.scanner = true; ok.player.owned = ['hook']; ok.player.hotbar[7] = 'hook';
   const kept = migrate({ v: 11, state: JSON.parse(JSON.stringify(ok)) }); assert.equal(kept.player.gadgets.scanner, true); assert.equal(kept.player.hotbar[7], 'hook');
   const un = newGame(8); un.player.hotbar[7] = 'hook'; assert.equal(migrate({ v: 11, state: un }).player.hotbar[7], null, 'a hook that is not owned leaves the bar');
-  const v1 = migrate({ v: 1, state: { seed: 3, money: 5 } }); assert.equal(v1.v, 21); assert.deepEqual(v1.player.gadgets, { scanner: false, thermometer: true, depthGauge: true });
+  const v1 = migrate({ v: 1, state: { seed: 3, money: 5 } }); assert.equal(v1.v, 22); assert.deepEqual(v1.player.gadgets, { scanner: false, thermometer: true, depthGauge: true });
 });
 
 test('touch aim assist: a shot straight up in a shaft that misses fans out to the closest wall that catches; the exact aim never fans', () => {

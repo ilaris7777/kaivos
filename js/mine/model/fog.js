@@ -172,13 +172,15 @@ export function fogDug(mine, x, y) {
   const f = mine.fog; if (!f) return;
   revealCircle(mine, x + 0.5, y + 0.5, FOG.dig); f.pend = true;
 }
-/** Per sim tick: the body radius when the player has moved a cell, and the lamp's ray fan every 6 ticks while moving or digging. */
-export function fogTick(mine) {
+/** Rays of a fan of length `len`: the base fan's angular density kept (48 rays at 28 cells, more for a longer Valokeila beam) so the far end leaves no wider gaps. */
+export const raysFor = (len) => Math.max(FOG.ray.n, Math.round(FOG.ray.n * len / FOG.ray.len));
+/** Per sim tick: the body radius when the player has moved a cell, and the lamp's ray fan every 6 ticks while moving or digging. len = the lamp's reach (Valokeila, chunk 10: 28-40 cells). */
+export function fogTick(mine, len = FOG.ray.len) {
   const f = mine.fog; if (!f) return;
   const p = mine.player; f.t++;
   const cx = Math.floor(p.x), cy = Math.floor(p.y);
   if (cx !== f.lcx || cy !== f.lcy) { f.lcx = cx; f.lcy = cy; f.pend = true; revealCircle(mine, p.x, p.y - 5, FOG.body); }
-  if (f.pend && f.t - f.last >= FOG.ray.every) { f.pend = false; f.last = f.t; revealRays(mine, p.x, p.y - 5); }
+  if (f.pend && f.t - f.last >= FOG.ray.every) { f.pend = false; f.last = f.t; revealRays(mine, p.x, p.y - 5, raysFor(len), len); }
 }
 
 // ---- save: { chunks: { k: '1' | base64(32 bytes) } }. The surface band is not saved; a chunk with nothing but it is omitted.

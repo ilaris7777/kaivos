@@ -216,12 +216,12 @@ test('a toggled-off special is absent from the next mine (pinned counts of featu
 });
 
 test('save v15: migration from v14 adds map.special and mine.features without touching the mine; sanitizers', () => {
-  assert.equal(SAVE_VERSION, 21); assert.equal(migrations.length, 20);
+  assert.equal(SAVE_VERSION, 22); assert.equal(migrations.length, 21);
   const old = newGame(8); delete old.map.special; delete old.mine.features; old.v = 14; old.money = 77; old.map.off = [3, 'geode', 'bogus', null, 99.5];
   const out = migrate({ v: 14, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 21); assert.deepEqual(out.map.special, []); assert.deepEqual(out.mine.features, { geodes: 0, pipes: 0 }); assert.equal(out.money, 77);
+  assert.equal(out.v, 22); assert.deepEqual(out.map.special, []); assert.deepEqual(out.mine.features, { geodes: 0, pipes: 0 }); assert.equal(out.money, 77);
   assert.deepEqual(out.map.off, [3, 'geode', 99.5]);
-  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 21); assert.deepEqual(v1.mine.features, { geodes: 0, pipes: 0 }); assert.deepEqual(v1.map.special, []);
+  const v1 = migrate({ v: 1, state: { seed: 3 } }); assert.equal(v1.v, 22); assert.deepEqual(v1.mine.features, { geodes: 0, pipes: 0 }); assert.deepEqual(v1.map.special, []);
   const bad = newGame(9); bad.mine.features = { geodes: 99, pipes: -3 }; bad.map.special = [{ q: 1, r: 2, kind: 'geode' }, { q: 1, r: 2, kind: 'pipe' }, { q: 1.5, r: 2, kind: 'geode' }, { q: 3, r: 3, kind: 'wat' }, null, { q: 4, r: 4, kind: 'pipe', x: 1 }];
   const c = migrate({ v: 15, state: bad });
   assert.deepEqual(c.mine.features, { geodes: 8, pipes: 0 }); assert.deepEqual(c.map.special, [{ q: 1, r: 2, kind: 'geode' }, { q: 4, r: 4, kind: 'pipe' }]);

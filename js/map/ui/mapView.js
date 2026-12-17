@@ -12,6 +12,7 @@ import { isleLabels } from './isleLabels.js';
 import { path as findPath, stepTo, reveal } from '../model/travel.js';
 import { createNextMine, newMineDepthText } from './nextMine.js';
 import { claimCache, isCacheClaimed, gearQuality, gearHeld } from '../model/gear.js';
+import { claimWorkshop, isWorkshopClaimed, nextWorkshopLine, workshopsOf } from '../model/workshop.js';
 import { GEAR } from '../../mine/data/heat.js';
 import { claimAncientMap, ancientMapsHeld, isAncientTaken, claimBiome, isBiomeClaimed, claimSpecial, isSpecialClaimed, specialSummary } from '../model/claims.js';
 import { claim, isClaimed, boostDelta, boostsFor, isUnlocked, claimDrill, isDrilled, mineDepth, geodeRate, drillCount, NEXT_MINE_GV } from '../model/claims.js';
@@ -170,7 +171,7 @@ export function openMap(root, ctx) {
     for (const k of state.map.explored) {
       const [q, r] = k.split(',').map(Number), hx = hexOf(q, r), d = hx.disc;
       if (!hx.island || !d || (q === 0 && r === 0) || takenOf(d, q, r, k)) continue;
-      if (d.type === 'workshop' || d.type === 'mineralCache') continue;   // reserved (Tulossa)
+      if (d.type === 'mineralCache') continue;   // reserved (Tulossa)
       freeBy.set(hx.island, (freeBy.get(hx.island) || 0) + 1);
     }
     side.appendChild(el('div', 'note', '\u2691 ' + t('isle.flag')));
@@ -191,7 +192,7 @@ export function openMap(root, ctx) {
     const chNow = mapCharacter(state);
     if (charHidden && chNow && chNow.revealed) { charHidden = false; toast(t('map.character.toast', { name: chNow.name || t('map.character.plain') })); }
     // rebuild only when what it shows changed (it was rebuilt on every animation step, which also reset the picker's scroll and focus)
-    const sk = JSON.stringify([open, state.map.claims.length, state.map.off, state.map.biomes, state.map.special, state.map.caches, state.map.ancientMaps, state.mine.chamber, state.mine.features, state.map.zonesOff, state.map.useAncient, state.map.active, state.map.mythic, state.map.claims.map((c) => c.tier), state.mine.deposits, mineDepth(state), state.mine.biome, state.mine.unlocked, state.mine.boosts, isIsl ? [bridgesVersion(state), state.map.explored.length, Math.round(state.money)] : 0, chNow ? (chNow.revealed ? 'r' : chNow.n) : 0]);
+    const sk = JSON.stringify([open, state.map.claims.length, state.map.off, state.map.biomes, state.map.special, state.map.caches, state.map.workshops, state.map.ancientMaps, state.mine.chamber, state.mine.features, state.map.zonesOff, state.map.useAncient, state.map.active, state.map.mythic, state.map.claims.map((c) => c.tier), state.mine.deposits, mineDepth(state), state.mine.biome, state.mine.unlocked, state.mine.boosts, isIsl ? [bridgesVersion(state), state.map.explored.length, Math.round(state.money)] : 0, chNow ? (chNow.revealed ? 'r' : chNow.n) : 0]);
     if (sk === lastSideKey) return;
     lastSideKey = sk;
     side.replaceChildren(el('h3', '', t('map.side.title')),
@@ -383,7 +384,13 @@ export function openMap(root, ctx) {
       card.appendChild(el('div', '', t('map.abandonedInfo')));
       if (rec) card.appendChild(el('div', rec.opened ? '' : 'note', t(rec.opened ? 'map.abandonedDone' : 'map.abandonedGone')));    // looted: "Tyhjennetty"; visited without the chest: the shafts have collapsed
       else if (canEnter(state, p.q, p.r).ok && ctx.actions.enterLevel) { card.appendChild(el('div', '', t('map.abandonedOnce'))); showClaim = true; claimKind = 'abandoned'; }
-    } else if (h.disc && (h.disc.type === 'workshop' || h.disc.type === 'mineralCache')) {   // reserved finds of map code 3 (K3): on the map, not yet claimable
+    } else if (h.disc && h.disc.type === 'workshop') {   // Mestaripaja (chunk 10): each claim opens the next workshop line in the shop
+      card.appendChild(el('div', '', t('map.workshop')));
+      card.appendChild(el('div', '', t('map.workshopInfo')));
+      const nx = nextWorkshopLine(state);
+      if (isWorkshopClaimed(state, p.q, p.r)) { const c = workshopsOf(state).find((x) => x.q === p.q && x.r === p.r); card.appendChild(el('div', '', c && c.line ? t('map.workshopDone', { line: t('up.' + c.line) }) : t('map.workshopDoneAll'))); }
+      else { card.appendChild(el('div', '', nx ? t('map.workshopNext', { line: t('up.' + nx) }) : t('map.workshopAll'))); showClaim = true; claimKind = 'workshop'; }
+    } else if (h.disc && h.disc.type === 'mineralCache') {   // reserved find of map code 3 (K3): on the map, not yet claimable
       card.appendChild(el('div', '', t('map.' + h.disc.type)));
       card.appendChild(el('div', 'note', t('map.soon')));
     } else if (h.disc && h.disc.type === 'drill') {
@@ -401,7 +408,7 @@ export function openMap(root, ctx) {
     if (meet) card.appendChild(el('div', '', t('map.wanderer.here')));
     wBtn.style.display = meet ? '' : 'none'; wBtn.disabled = !!anim;
     const atCap = claimKind === 'drill' && (state.mine.genVersion | 0) < UNCAPPED_GV && mineDepth(state) >= DEPTH.MAX_M;
-    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'cache' ? 'map.cache.claim' : 'map.claim');
+    claimBtn.textContent = t(claimKind === 'drill' ? (atCap ? 'map.drillBank' : 'map.drillClaim') : claimKind === 'biome' ? 'map.biomeClaim' : claimKind === 'ancient' ? 'map.ancient.claim' : claimKind === 'special' ? 'map.special.claim' : claimKind === 'abandoned' ? 'map.abandoned.enter' : claimKind === 'cache' ? 'map.cache.claim' : claimKind === 'workshop' ? 'map.workshop.claim' : 'map.claim');
     claimBtn.style.display = showClaim ? '' : 'none';
     claimBtn.disabled = !!anim;
     homeBtn.disabled = !!anim;
@@ -494,12 +501,23 @@ export function openMap(root, ctx) {
       g.fillRect(-12, -9, 24, 5); g.strokeRect(-12, -9, 24, 5);
       g.strokeStyle = '#c9ccd6'; g.lineWidth = 2; g.lineCap = 'round'; g.beginPath(); g.moveTo(-2, 9); g.lineTo(4, -2); g.moveTo(1, -5); g.quadraticCurveTo(6, -4, 8, 0); g.stroke();
       g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeText(ABANDONED_CODE, 0, 4); g.fillText(ABANDONED_CODE, 0, 4);
-    } else if (kind === 'workshop' || kind === 'mineralCache') {   // reserved finds (map code 3, "Tulossa"): a grey anvil (workshop, 'Pa') or a crystal chest (mineral cache, 'Kä'), dimmed because they cannot be claimed yet
-      g.strokeStyle = '#111'; g.lineWidth = 2; g.fillStyle = '#9aa0ad';
-      if (kind === 'workshop') { g.beginPath(); g.moveTo(-12, -6); g.lineTo(10, -6); g.lineTo(5, 0); g.lineTo(5, 4); g.lineTo(9, 9); g.lineTo(-9, 9); g.lineTo(-5, 4); g.lineTo(-5, 0); g.lineTo(-12, -6); g.closePath(); g.fill(); g.stroke(); }
-      else { g.fillRect(-10, -4, 20, 13); g.strokeRect(-10, -4, 20, 13); g.fillStyle = '#7fd0e8'; g.beginPath(); g.moveTo(-5, -4); g.lineTo(0, -12); g.lineTo(5, -4); g.closePath(); g.fill(); g.stroke(); }
+    } else if (kind === 'workshop') {      // Mestaripaja: a dark anvil on a block with a raised hammer and a spark (silhouette reads in greyscale: anvil horn + hammer), code 'Pa'
+      g.strokeStyle = '#111'; g.lineWidth = 2; g.lineJoin = 'round';
+      g.fillStyle = '#3d4350'; g.beginPath(); g.moveTo(-13, -3); g.lineTo(9, -3); g.lineTo(9, 1); g.lineTo(4, 3); g.lineTo(4, 6); g.lineTo(8, 10); g.lineTo(-8, 10); g.lineTo(-4, 6); g.lineTo(-4, 3); g.quadraticCurveTo(-11, 2, -13, -3); g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = '#c9ccd6'; g.fillRect(-6, -3, 15, 2);                                       // the bright working face
+      g.save(); g.translate(6, -9); g.rotate(-0.6);                                               // the hammer, raised
+      g.fillStyle = '#a0703f'; g.fillRect(-1.2, -1, 2.4, 11); g.strokeRect(-1.2, -1, 2.4, 11);
+      g.fillStyle = '#8a8f9c'; g.fillRect(-5, -4, 10, 5); g.strokeRect(-5, -4, 10, 5);
+      g.restore();
+      g.fillStyle = '#ffd75e'; g.strokeStyle = '#111'; g.lineWidth = 1.2;                         // a four-point spark over the face
+      g.beginPath(); g.moveTo(-6, -14); g.lineTo(-4.6, -10.4); g.lineTo(-1, -9); g.lineTo(-4.6, -7.6); g.lineTo(-6, -4); g.lineTo(-7.4, -7.6); g.lineTo(-11, -9); g.lineTo(-7.4, -10.4); g.closePath(); g.fill(); g.stroke();
       g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3;
-      const code = kind === 'workshop' ? 'Pa' : 'Kä'; g.strokeText(code, 0, 19); g.fillText(code, 0, 19);
+      g.strokeText('Pa', 0, 20); g.fillText('Pa', 0, 20);
+    } else if (kind === 'mineralCache') {  // reserved find (map code 3, "Tulossa"): a crystal chest, code 'Kä', dimmed because it cannot be claimed yet
+      g.strokeStyle = '#111'; g.lineWidth = 2; g.fillStyle = '#9aa0ad';
+      g.fillRect(-10, -4, 20, 13); g.strokeRect(-10, -4, 20, 13); g.fillStyle = '#7fd0e8'; g.beginPath(); g.moveTo(-5, -4); g.lineTo(0, -12); g.lineTo(5, -4); g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#000'; g.lineWidth = 3;
+      g.strokeText('Kä', 0, 19); g.fillText('Kä', 0, 19);
     } else if (kind === 'ancientMap') {    // rolled parchment with a red cross and the code 'Mk' (shape + text, not colour alone)
       g.fillStyle = '#e8d29a'; g.strokeStyle = '#111'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(-11, -8); g.lineTo(11, -10); g.lineTo(10, 9); g.lineTo(-10, 10); g.closePath(); g.fill(); g.stroke();
@@ -651,7 +669,7 @@ export function openMap(root, ctx) {
     }
   }
   function takenOf(d, q, r, k) {          // has this find been taken already?
-    return d.type === 'deposit' ? isClaimed(state, q, r) : d.type === 'drill' ? isDrilled(state, q, r) : d.type === 'biome' ? isBiomeClaimed(state, d.biome) : d.type === 'special' ? isSpecialClaimed(state, q, r) : d.type === 'ancientMap' ? state.map.used.includes(k) : d.type === 'abandoned' ? !!visitRecord(state, q, r) : d.type === 'cache' ? isCacheClaimed(state, q, r) : state.map.used.includes(k);
+    return d.type === 'deposit' ? isClaimed(state, q, r) : d.type === 'drill' ? isDrilled(state, q, r) : d.type === 'biome' ? isBiomeClaimed(state, d.biome) : d.type === 'special' ? isSpecialClaimed(state, q, r) : d.type === 'ancientMap' ? state.map.used.includes(k) : d.type === 'abandoned' ? !!visitRecord(state, q, r) : d.type === 'cache' ? isCacheClaimed(state, q, r) : d.type === 'workshop' ? isWorkshopClaimed(state, q, r) : state.map.used.includes(k);
   }
   const hexMemo = new Map();               // hexAt is pure per seed: memoise per hex (the map redraws every frame while panning)
   function hexOf(q, r) {
@@ -722,9 +740,10 @@ export function openMap(root, ctx) {
         else if (d.type === 'ancientMap') drawIcon('ancientMap', s.x, s.y);
         else if (d.type === 'abandoned') drawIcon('abandoned', s.x, s.y);
         else if (d.type === 'cache') drawIcon('cache', s.x, s.y, d.kind, gearQuality(2), taken);
-        else if (d.type === 'workshop' || d.type === 'mineralCache') { g.globalAlpha = 0.6; drawIcon(d.type, s.x, s.y); }
+        else if (d.type === 'workshop') drawIcon('workshop', s.x, s.y);
+        else if (d.type === 'mineralCache') { g.globalAlpha = 0.6; drawIcon(d.type, s.x, s.y); }
         g.globalAlpha = 1;
-        if (d.type !== 'workshop' && d.type !== 'mineralCache') drawIcon(taken ? 'claimed' : 'open', s.x, s.y);   // "Tulossa": no claim ring
+        if (d.type !== 'mineralCache') drawIcon(taken ? 'claimed' : 'open', s.x, s.y);   // "Tulossa": no claim ring
         if (d.type === 'deposit' && taken && activeKeys.has(k)) drawIcon('pin', s.x, s.y);
       }
       if (wandererAt(state, h.q, h.r)) wpos = { x: s.x, y: s.y - 3 };   // drawn after the hex loop so no neighbour hex covers its label
@@ -851,6 +870,14 @@ export function openMap(root, ctx) {
         popQueue.push({ kind: t('map.pop.cache'), title: t('map.cache') + ' · ' + t('map.cache.' + res.kind), color: QUALITY_COLOR[gearQuality(res.tier)], lines: [{ text: t(res.upgraded ? 'map.pop.cacheGot' : 'map.pop.cacheHave', { name: nm, n: res.tier }), cls: res.upgraded ? 'new' : '' }].concat(res.upgraded ? [{ text: t('map.cacheInfo', { kind: t('gear.kind.' + res.kind) }) }] : []), note: t('map.pop.cacheNote') });
         if (res.upgraded) toast(t('map.cache.toast', { name: nm }));
         saved = true;
+      } else if (e.type === 'workshop') {          // Mestaripaja: opens the next line of the shop's Mestaripaja shelf
+        const res = claimWorkshop(state, e.q, e.r);
+        if (!res.ok) continue;
+        bus.emit('sfx', { id: 'claim' });
+        const ln = res.line ? t('up.' + res.line) : '';
+        popQueue.push({ kind: t('map.pop.workshop'), title: t('map.workshop'), color: '#ffd75e', lines: res.line ? [{ text: t('map.pop.workshopOpen', { line: ln }), cls: 'new' }, { text: t('up.desc.' + res.line) }] : [{ text: t('map.workshopAll') }], note: t('map.pop.workshopNote') });
+        if (res.line) toast(t('map.workshop.toast', { line: ln }));
+        saved = true;
       } else if (e.type === 'abandoned') {         // a find, not a claim: the card holds the button (one visit only)
         popQueue.push({ kind: t('map.pop.abandoned'), title: t('map.abandoned'), color: '#8a7a54', lines: [{ text: t('map.abandonedInfo') }, { text: t('map.abandonedOnce'), cls: 'new' }], note: t('map.pop.abandonedNote') });
       } else if (e.type === 'special') {
@@ -961,6 +988,9 @@ export function openMap(root, ctx) {
     } else if (claimKind === 'cache') {
       const h = hexOf(p.q, p.r);
       if (h.disc && h.disc.type === 'cache') handleEvents([{ type: 'cache', q: p.q, r: p.r, kind: h.disc.kind }]);   // same popup and save as stepping onto it
+    } else if (claimKind === 'workshop') {
+      const h = hexOf(p.q, p.r);
+      if (h.disc && h.disc.type === 'workshop') handleEvents([{ type: 'workshop', q: p.q, r: p.r }]);   // same popup and save as stepping onto it
     } else if (claimKind === 'special') {
       const h = hexOf(p.q, p.r);
       if (h.disc && h.disc.type === 'special') handleEvents([{ type: 'special', q: p.q, r: p.r, kind: h.disc.kind }]);   // same popup and save as stepping onto it

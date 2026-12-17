@@ -228,3 +228,5 @@
 .up-chip.down:not(.taken) .ct{color:#aab}
 @media (hover:none),(pointer:coarse){.up-chip{min-height:44px}}
 @media (max-width:700px){.up-head{flex-wrap:wrap}.up-perk{margin-left:0;display:block;margin-top:2px;width:max-content}}
+.ws-grp{margin-top:16px;border-top:1px solid rgba(255,215,94,.35);padding-top:10px}
+.ws-locked{opacity:.75;border-style:dashed}

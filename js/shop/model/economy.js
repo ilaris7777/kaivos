@@ -3,7 +3,7 @@ import { MATERIALS, MAT_INDEX, ITEMS } from '../../mine/data/materials.js';
 import { freeWeight, stackWeight } from '../../mine/model/backpack.js';
 import { onBackpackSale } from '../../mine/model/lahde.js';
 import * as M from './market.js';
-import { LINES, TOOL_LINES, lineDef, maxLevelOf, slotStart, ALL_LINES, TIER_MAIN, MAX_LEVEL, MILESTONES, T4_MONEY, T4_GROWTH, STEPS, BULK, BULK_N, LEGEND, LEGEND_V, tierOf, T3_MONEY_GROWTH, T3_MAT_GROWTH, PHASE1_UNLOCK, TIER3_START } from '../data/upgrades.js';
+import { LINES, TOOL_LINES, lineDef, maxLevelOf, slotStart, ALL_LINES, TIER_MAIN, MAX_LEVEL, MILESTONES, T4_MONEY, T4_GROWTH, STEPS, BULK, BULK_N, LEGEND, LEGEND_V, tierOf, T3_MONEY_GROWTH, T3_MAT_GROWTH, PHASE1_UNLOCK, TIER3_START, WORKSHOP_LINES, WORKSHOP_ORDER } from '../data/upgrades.js';
 import { optionsOf, amountOf, nice } from '../data/substitutes.js';
 import { ownsTool, ownsGadget, BUYABLE_TOOLS, GADGETS } from '../../mine/data/tools.js';
 import { unlockedFor } from '../../map/model/claims.js';
@@ -160,6 +160,12 @@ function slotCost(line, level) {
   if (level + 1 === maxLevelOf(line) && level + 1 === 50 && LEGEND[line]) slots.push(makeSlot(LEGEND[line], 'late', LEGEND_V, true, -1));   // the only Legendary: always with the Epic net
   return { money: Math.round(money / 10) * 10, mats, slots, stage: b.step.stage, band: slotStart(line) + 1 + 5 * b.bi };
 }
+/** Mestaripaja line cost of level -> level+1: money base x growth^lvl (to 10 $) and its minerals n0 x growth^lvl (rounded, at least 1). No key slots. */
+function workshopCost(line, level) {
+  const d = WORKSHOP_LINES[line], mats = {};
+  for (const m of d.mats) mats[MAT_INDEX[m.id]] = Math.max(1, Math.round(m.n0 * Math.pow(m.growth, level)));
+  return { money: Math.round(d.base * Math.pow(d.growth, level) / 10) * 10, mats, slots: [], workshop: true };
+}
 const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); } return o; };
 let TABLE = null;
 /** Every purchase of every line: { line: [cost of level 0 -> 1, 1 -> 2, ...] } (built once, frozen). cost = { money, mats: { matId: n } (bulk), slots: [slot], stage?, band? }.
@@ -174,6 +180,7 @@ export function upgradeTable() {
     }
     out[line] = rows;
   }
+  for (const line of WORKSHOP_ORDER) { const rows = []; for (let lv = 0; lv < WORKSHOP_LINES[line].maxLevel; lv++) rows.push(workshopCost(line, lv)); out[line] = rows; }   // Mestaripaja (chunk 10)
   return (TABLE = deepFreeze(out));
 }
 /** Cost of going from `level` to level+1: { money, mats, slots }. null at the line's maximum. The object is shared and frozen. */
@@ -213,6 +220,10 @@ export function lineOwned(state, line) {
   return ownsTool(state, tl.tool);
 }
 
+/** Mestaripaja: the lines opened so far, in the fixed order (one per claimed workshop, state.map.workshops). */
+export const workshopLinesOpen = (state) => WORKSHOP_ORDER.slice(0, Math.min(WORKSHOP_ORDER.length, ((state.map && state.map.workshops) || []).length));
+export const workshopLineOpen = (state, line) => workshopLinesOpen(state).includes(line);
+
 /** Tier 3 is open once at least one phase-1 mineral has been claimed on the map. */
 export function tier3Unlocked(state) {
   const have = new Set(unlockedFor((state.map && state.map.claims) || []));
@@ -225,6 +236,7 @@ export function canBuyUpgrade(state, line, picks = []) {
   const cost = upgradeCost(line, level);
   if (!cost) return fail('max');
   if (TOOL_LINES[line] && !lineOwned(state, line)) return { ok: false, reason: 'notOwned', cost };
+  if (WORKSHOP_LINES[line] && !workshopLineOpen(state, line)) return { ok: false, reason: 'workshop', cost };
   if (LINES[line] && level >= TIER3_START && level < MAX_LEVEL && !tier3Unlocked(state)) return { ok: false, reason: 'locked', cost };
   if (state.money + EPS < cost.money) return { ok: false, reason: 'money', cost };
   const plan = planPicks(state, cost, picks);

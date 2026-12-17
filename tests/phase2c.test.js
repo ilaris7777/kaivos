@@ -151,11 +151,11 @@ test('claiming a biome deposit works like any deposit', () => {
 });
 
 test('save v8: new games have biomes, v7 saves migrate, bad data is sanitised', () => {
-  assert.equal(SAVE_VERSION, 21);
+  assert.equal(SAVE_VERSION, 22);
   assert.deepEqual(newGame(1).map.biomes, []);
   const old = newGame(3); old.v = 7; delete old.map.biomes; old.map.nextBiome = 'bog';
   const m = migrate({ v: 7, state: old });
-  assert.deepEqual(m.map.biomes, []); assert.equal(m.map.nextBiome, undefined); assert.equal(m.v, 21);
+  assert.deepEqual(m.map.biomes, []); assert.equal(m.map.nextBiome, undefined); assert.equal(m.v, 22);
   const bad = newGame(3); bad.map.biomes = ['bog', 'bog', 'home', 'constructor', 7, 'karst']; bad.map.nextBiome = 'karst';
   const o = migrate({ v: 8, state: bad });
   assert.deepEqual(o.map.biomes, ['bog', 'karst']); assert.equal(o.map.nextBiome, undefined);

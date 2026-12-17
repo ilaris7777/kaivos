@@ -60,13 +60,13 @@ function scoreCell(mine, state, tool, px, py, dx, dy, cx, cy, maxDist, coneRad, 
   if (ang > near) return -1;                       // admit test (the wider keep cone for a locked cell); the score always uses the plain cone
   const pp = (tool.powerLine && state.player.upgrades[tool.powerLine]) || 0;
   if (!isSeen(mine, cx, cy)) return -1;     // unrevealed blocks never lock (no leak of ore in the dark)
-  if (hitStrengthOf(tool, m, (cy - mine.surface[cx]) / 4, pp, mine.genVersion) < BOUNCE_LIMIT) return -1;   // a tool that would only bounce off is no good target
+  if (hitStrengthOf(tool, m, (cy - mine.surface[cx]) / 4, pp, mine.genVersion, tipOf(state, tool)) < BOUNCE_LIMIT) return -1;   // a tool that would only bounce off is no good target
   if (!exposed(mine, px, py, cx, cy, dist)) return -1;
   return ang / coneRad + 0.6 * dist / assistReach(tool, state) + (mine.den[i] < 255 ? 0 : PARTIAL_BONUS);   // never negative (-1 = invalid)
 }
-let hitStrengthOf = () => 1, reachOf = (tool) => tool.reach;
+let hitStrengthOf = () => 1, reachOf = (tool) => tool.reach, tipOf = () => 0;
 /** dig.js injects hitStrength (it imports this module, so the reverse import would be circular). */
-export function setHitStrength(fn, reach) { hitStrengthOf = fn; if (reach) reachOf = reach; }
+export function setHitStrength(fn, reach, tip) { hitStrengthOf = fn; if (reach) reachOf = reach; if (tip) tipOf = tip; }
 
 /**
  * Pick the mineral cell to aim at, or null. (dx,dy) = unit aim direction from the chest (px,py); `direct` = what a plain ray found

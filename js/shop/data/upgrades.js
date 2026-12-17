@@ -73,9 +73,9 @@ export const TOOL_LINES = {
 };
 /** First level whose purchase uses the new (key slot) formula: 15 for the main lines, 5 for the tool lines, 0 for the two new lines. */
 export const slotStart = (line) => (LINES[line] ? MAX_LEVEL : TOOL_LINES[line] && TOOL_LINES[line].fresh ? 0 : 5);
-export const lineDef = (line) => LINES[line] || TOOL_LINES[line] || null;
-export const maxLevelOf = (line) => (LINES[line] ? LINES[line].maxLevel : TOOL_LINES[line] ? TOOL_LINES[line].maxLevel : MAX_LEVEL);
-/** Every line the game knows, main lines first (the keys a save's upgrades object always has). */
+export const lineDef = (line) => LINES[line] || TOOL_LINES[line] || WORKSHOP_LINES[line] || null;
+export const maxLevelOf = (line) => (LINES[line] ? LINES[line].maxLevel : TOOL_LINES[line] ? TOOL_LINES[line].maxLevel : WORKSHOP_LINES[line] ? WORKSHOP_LINES[line].maxLevel : MAX_LEVEL);
+/** Every ladder line the game knows, main lines first (the keys a save's upgrades object always has). The Mestaripaja lines (WORKSHOP_LINES, below) are kept apart: they have their own cost rule. */
 export const ALL_LINES = [...Object.keys(LINES), ...Object.keys(TOOL_LINES)];
 
 /** The value of a tool line at `level` (plan section 2.1): drillCool = heat rise multiplier, hammerTank / hammerWidth = multipliers, blastRadius = radius (cells), blastYield = share,
@@ -151,3 +151,37 @@ export const BULK = {
   drillCool: ['lead', 'copper'], hammerTank: ['zinc', 'iron', 'lead', 'basalt'], hammerWidth: ['slate', 'soapstone'], blastRadius: ['iron', 'zinc'], blastYield: ['copper', 'lead'],
   hookLen: ['copper'], scanRange: ['chalk', 'tin'], elevSpeed: ['gravel', 'copper'],
 };
+
+// ---- Mestaripaja (master workshop) lines, phase 5 chunk 10. Each claimed workshop on the map unlocks the NEXT line in WORKSHOP_ORDER (fixed order, one per workshop).
+// Costs: money = base x growth^lvl (rounded to 10 $) + per-level minerals n0 x matGrowth^lvl (rounded, at least 1), taken from storage first, then the backpack (economy.buyUpgrade).
+//   diamondTip (Timanttikärki): pickaxe AND jackhammer hit strength x(1 + 0.10 lvl) against gem and ore cells only (stone / soil unchanged: no power creep against the hardness cap).
+//     5 levels; 4 000 $ x 1.45^lvl (4 000 / 5 800 / 8 410 / 12 190 / 17 680 = 48 080 $) + diamonds 1 / 1 / 2 / 2 / 3 (9) + topaz 6 / 8 / 10 / 13 / 17 (54).
+//   glint (Kimallus): Rare-and-better cells within 4 / 7 / 10 m glint through the fog and the darkness (never revealed). 3 levels; 6 000 $ x 1.5^lvl + amethyst 10 x 1.3^lvl + gold 15 x 1.3^lvl.
+//   beam (Valokeila): lamp-ray reach 28 -> 40 cells (+3 per level; the plan said 20 -> 32 when the ray was 20 long, it is 28 today, so +12 cells / +43 %). 4 levels; 3 000 $ x 1.45^lvl
+//     + quartz 40 x 1.3^lvl (lens) + silver 10 x 1.3^lvl (reflector).
+export const WORKSHOP_ORDER = ['diamondTip', 'glint', 'beam'];
+export const WORKSHOP_LINES = {
+  diamondTip: { name: 'up.diamondTip', workshop: true, maxLevel: 5, base: 4000, growth: 1.45, mats: [{ id: 'diamond', n0: 1, growth: 1.35 }, { id: 'topaz', n0: 6, growth: 1.3 }], per: 0.10, tools: ['pickaxe', 'jackhammer'], cls: ['gem', 'ore'] },
+  glint:      { name: 'up.glint',      workshop: true, maxLevel: 3, base: 6000, growth: 1.5,  mats: [{ id: 'amethyst', n0: 10, growth: 1.3 }, { id: 'gold', n0: 15, growth: 1.3 }], radiusM: [0, 4, 7, 10], minRarity: 'Rare' },
+  beam:       { name: 'up.beam',       workshop: true, maxLevel: 4, base: 3000, growth: 1.45, mats: [{ id: 'quartz', n0: 40, growth: 1.3 }, { id: 'silver', n0: 10, growth: 1.3 }], ray0: 28, per: 3 },
+};
+/** Rarities, low to high (the glint line shows minRarity and up). */
+export const RARITY_ORDER = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical'];
+const wsLevel = (state, line) => { const u = state && state.player && state.player.upgrades; const v = u && u[line]; return Number.isFinite(v) ? Math.max(0, Math.min(WORKSHOP_LINES[line].maxLevel, Math.floor(v))) : 0; };
+/** Timanttikärki multiplier of a hit by `tool` on a cell of class `cls` (1 = none). */
+export function tipMul(state, tool, cls) {
+  const d = WORKSHOP_LINES.diamondTip;
+  if (!tool || !d.tools.includes(tool.id) || !d.cls.includes(cls)) return 1;
+  return 1 + d.per * wsLevel(state, 'diamondTip');
+}
+/** Kimallus (workshop line) glint radius in metres (0 = none). */
+export const glintRadiusM = (state) => WORKSHOP_LINES.glint.radiusM[wsLevel(state, 'glint')];
+/** Valokeila: the lamp's ray length in cells (28 at level 0). */
+export const beamLen = (state) => WORKSHOP_LINES.beam.ray0 + WORKSHOP_LINES.beam.per * wsLevel(state, 'beam');
+/** What a workshop line is worth at `level` for the shop text: diamondTip = % strength vs gem / ore, glint = metres, beam = cells. */
+export function workshopEffectOf(line, level) {
+  const d = WORKSHOP_LINES[line], l = Math.max(0, Math.min(d.maxLevel, Math.floor(level) || 0));
+  if (line === 'diamondTip') return { unit: 'pct', value: 100 * (1 + d.per * l) };
+  if (line === 'glint') return { unit: 'm', value: d.radiusM[l] };
+  return { unit: 'cells', value: d.ray0 + d.per * l };
+}

@@ -11,7 +11,7 @@ import { GEN_VERSION } from '../mine/model/gen.js';
 /** Default zoom: 200 % on desktop (user-tested look), 100 % on touch phones. */
 export const defaultZoom = () => (isTouch() ? 100 : 200);
 
-export const SAVE_VERSION = 21;
+export const SAVE_VERSION = 22;
 
 /** Width in cells of a NEW pre-v6 mine: 320 on desktop, 160 on touch devices (existing mines keep theirs, state.mine.width). */
 export const newMineWidth = () => (isTouch() ? 160 : 320);
@@ -30,7 +30,7 @@ export function newGame(seed = 12345, opts = {}) {
     settings: { cellPx: 4, zoom: defaultZoom(), bindings: null, reducedMotion: false, smartAim: true, mineralAim: true, resolution: 'auto', fpsCap: 0 },
     player: {
       hotbar: ['pickaxe', 'shovel', 'axe', 'ladder', 'platform', 'rope', 'beacon', null, null, null], sel: 0,
-      upgrades: { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0 },
+      upgrades: { pickPower: 0, pickSpeed: 0, shovelSpeed: 0, capacity: 0, drillBlade: 0, drillCool: 0, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 0, diamondTip: 0, glint: 0, beam: 0 },
       owned: [],
       gadgets: { scanner: false, thermometer: false, depthGauge: false },
       gear: { heat: 0, cold: 0 },            // best tier held per kind (0..3): lowers the temperature level by its tier (model/climate.js)
@@ -41,7 +41,7 @@ export function newGame(seed = 12345, opts = {}) {
     },
     backpack: { items: {} },
     storage: { items: { wood: 10, rope: 0 } },
-    map: { version: mapVersion, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], ...(mapVersion === 2 ? { bridges: [] } : {}) },
+    map: { version: mapVersion, pos: { q: 0, r: 0 }, explored: ['0,0'], visited: ['0,0'], claims: [], used: [], drills: [], off: [], zonesOff: [], useAncient: false, active: {}, mythic: null, biomes: [], special: [], ancientMaps: 0, abandoned: {}, caches: [], workshops: [], ...(mapVersion === 2 ? { bridges: [] } : {}) },
     mine: { seed: hash32(seed, 7, 13), genVersion: GEN_VERSION, built: 0, boosts: {}, unlocked: [], biome: 'home', zones: [], deposits: {}, lodesSeen: [], width: newMineWidth6(), elevator: null, features: { geodes: 0, pipes: 0 }, chamber: null },
     level: null,                         // runtime only: { kind: 'abandoned', q, r } while the player is in a level scene (never saved as anything but null)
     stats: { playMs: 0 },

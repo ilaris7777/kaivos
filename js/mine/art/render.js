@@ -22,6 +22,7 @@ import { QUALITY_COLOR } from '../../map/data/quality.js';
 import { chestTier } from '../../map/model/quality.js';
 import { SCAN } from '../model/scanner.js';
 import { drawGlints } from './glint.js';
+import { beamLen } from '../../shop/data/upgrades.js';
 
 const hex = (c) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
 const mix = (c, k) => c.map(v => Math.max(0, Math.min(255, Math.round(v * k))));
@@ -362,7 +363,7 @@ export function createRenderer(canvas, mine) {
   // ---- depth darkness + helmet lamp, sparkles and glow on silver / quartz / gold / garnet
   let dark = null, dctx = null;
   const ambAt = (depthM) => depthM <= 5 ? 1 : Math.max(0.32, 1 - 0.045 * (depthM - 5) / 10);
-  function drawLight(p, camX, camY, s, vw, vh) {
+  function drawLight(p, camX, camY, s, vw, vh, reach = 28) {
     const viewDepth = (camY + vh - SURFACE_ROW) / 4;
     if (viewDepth <= 3) return;
     const DW = Math.max(8, Math.ceil(vw / 2)), DH = Math.max(8, Math.ceil(vh / 2));     // 1 px = 2 cells, smoothed when scaled
@@ -381,7 +382,8 @@ export function createRenderer(canvas, mine) {
     dctx.fillStyle = g; dctx.fillRect(0, 0, DW, DH);
     // lamp: cut a soft hole in the darkness, pushed a little in the facing direction
     const lx = (p.x + p.facing * 3 - camX) / 2, ly = (p.y - 7 - camY) / 2;
-    const lg = dctx.createRadialGradient(lx, ly, 0, lx, ly, 34 / 2);
+    const LR = 34 * reach / 28;                     // Valokeila (chunk 10): the lit hole grows with the lamp's ray reach (34 cells at the base 28)
+    const lg = dctx.createRadialGradient(lx, ly, 0, lx, ly, LR / 2);
     lg.addColorStop(0, 'rgba(0,0,0,1)'); lg.addColorStop(14 / 34, 'rgba(0,0,0,0.92)'); lg.addColorStop(1, 'rgba(0,0,0,0)');
     dctx.globalCompositeOperation = 'destination-out';
     dctx.fillStyle = lg; dctx.fillRect(0, 0, DW, DH);
@@ -650,7 +652,7 @@ export function createRenderer(canvas, mine) {
     drawHero(state, p, camX, camY, s);
     if (chestOwned && mine.elevator) drawCabinChest(mine.elevator, camX, camY, s);   // in front of the hero: he stands in the middle of the cabin and would hide it
     particles.draw(ctx, camX, camY, s);
-    drawLight(p, camX, camY, s, vw, vh);
+    drawLight(p, camX, camY, s, vw, vh, beamLen(state));
     drawCharges(state, camX, camY, s);              // after the darkness: a live charge and its warning ring must stay visible in the dark
     drawSparkles(a, b, c0, d0, p, camX, camY, s);
     if (mine.glint && mine.glint.length) drawGlints(ctx, mine.glint, { camX, camY, s, time, reduced, w: cw, h: chh });   // Kimallus: through the fog and the darkness

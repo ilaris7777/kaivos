@@ -18,7 +18,7 @@ const same = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 const codesOf = (f, zones) => zoneMap(createZonePlan(f.seed ?? 777, f.w, zones), 0, f.h);
 
 test('no save / generator version change; every zone kind has the zone data', () => {
-  assert.equal(SAVE_VERSION, 21); assert.equal(GEN_VERSION, 7);
+  assert.equal(SAVE_VERSION, 22); assert.equal(GEN_VERSION, 7);
   assert.deepEqual(zoneKinds(), ['bog', 'karst', 'desert', 'volcanic', 'fells', 'river', 'crater']);
   for (const k of zoneKinds()) { const b = BIOMES[k]; assert.ok(b.zoneLayers.length && b.zoneCaves && b.zoneDepth && typeof b.temp === 'number' && b.zoneVeins, k); }
   assert.deepEqual(sanitizeZones(['volcanic', 'bog', 'bog', 'nope', 'home']), ['bog', 'volcanic']);   // canonical order, real kinds only

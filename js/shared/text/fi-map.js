@@ -230,6 +230,17 @@ export default {
   'map.cache.toast': 'Uusi varuste: {name}',
   // ---- abandoned mine (phase 4, chunks 6-7)
   'map.workshop': 'Mestaripaja',
+  // ---- Mestaripaja (phase 5, chunk 10)
+  'map.workshopInfo': 'Mestarin paja: jokainen löydetty paja avaa kaupan Mestaripaja-hyllyyn seuraavan erikoispäivityksen.',
+  'map.workshopNext': 'Avaa: {line}.',
+  'map.workshopAll': 'Kaikki Mestaripajan päivitykset ovat jo auki.',
+  'map.workshopDone': 'Käyty: tämä paja avasi päivityksen {line}.',
+  'map.workshopDoneAll': 'Käyty.',
+  'map.workshop.claim': 'Käy pajassa',
+  'map.pop.workshop': 'Mestaripaja',
+  'map.pop.workshopOpen': 'Uusi päivitys auki: {line}.',
+  'map.pop.workshopNote': 'Osta se kaupan Päivitykset-välilehden Mestaripaja-hyllystä.',
+  'map.workshop.toast': 'Mestaripaja: {line} auki',
   'map.mineralCache': 'Mineraalikätkö',
   'map.soon': 'Tulossa: tätä ei voi vielä ottaa.',
   'map.abandoned': 'Hylätty kaivos',

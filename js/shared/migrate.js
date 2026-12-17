@@ -1,6 +1,7 @@
 // Save migrations. migrations[i] upgrades a state from version i+1 to i+2.
 import { SAVE_VERSION, newGame } from './state.js';
-import { TOOL_LINES, ALL_LINES, maxLevelOf } from '../shop/data/upgrades.js';
+import { TOOL_LINES, ALL_LINES, maxLevelOf, WORKSHOP_ORDER } from '../shop/data/upgrades.js';
+import { sanitizeWorkshops } from '../map/model/workshop.js';
 import { BUYABLE_TOOLS, GADGETS } from '../mine/data/tools.js';
 import { unlockedFor, mineDepth } from '../map/model/claims.js';
 import { sanitizeTier, sanitizeAffixes, qualityAt, affixesAt } from '../map/model/quality.js';
@@ -221,6 +222,15 @@ export const migrations = [
     else pl.elevator = { owned: 0, chest: 0 };
     return state;
   },
+  // v21 -> v22: Mestaripaja (phase 5, chunk 10). No workshop claimed yet; the three workshop lines start at level 0.
+  (state) => {
+    const m = state.map || (state.map = {});
+    m.workshops = [];
+    const pl = state.player || (state.player = {});
+    const u = pl.upgrades && typeof pl.upgrades === 'object' ? pl.upgrades : (pl.upgrades = {});
+    for (const k of WORKSHOP_ORDER) u[k] = 0;
+    return state;
+  },
 ];
 
 /** map.abandoned: { 'q,r': { visited: true, opened, active } } for whole-number hexes only (a hand-edited / corrupt entry is dropped). */
@@ -288,6 +298,7 @@ export function migrate(saved) {
   out.map.special = (Array.isArray(out.map.special) ? out.map.special : []).filter((c) => c && Number.isInteger(c.q) && Number.isInteger(c.r) && SPECIAL_KINDS.includes(c.kind) && !seenSp.has(c.q + ',' + c.r) && seenSp.add(c.q + ',' + c.r)).map((c) => ({ q: c.q, r: c.r, kind: c.kind }));
   { const seenC = new Set();                                          // claimed gear caches: real kinds on whole hexes, once each
     out.map.caches = (Array.isArray(out.map.caches) ? out.map.caches : []).filter((c) => c && Number.isInteger(c.q) && Number.isInteger(c.r) && (c.kind === 'heat' || c.kind === 'cold') && !seenC.has(c.q + ',' + c.r) && seenC.add(c.q + ',' + c.r)).map((c) => ({ q: c.q, r: c.r, kind: c.kind })); }
+  out.map.workshops = sanitizeWorkshops(out.map.workshops);         // claimed workshops (chunk 10): whole hexes, once each, in claim order
   out.map.off = (Array.isArray(out.map.off) ? out.map.off : []).filter((x) => (typeof x === 'number' && Number.isFinite(x)) || SPECIAL_KINDS.includes(x));   // off-switches: mineral ids and 'geode' / 'pipe'
   out.map.claims = (Array.isArray(out.map.claims) ? out.map.claims : []).filter((c) => c && typeof c === 'object' && Number.isInteger(c.q) && Number.isInteger(c.r) && Number.isInteger(Number(c.mat)));   // only real claims
   for (const c of out.map.claims) {   // find quality (chunk 3b, fields ride along): a claim keeps a tier 0-6 and known affix ids; claims from before quality have neither (Perus)
@@ -300,7 +311,7 @@ export function migrate(saved) {
   out.mine.elevator = sanitizeElevator(out.mine.elevator, out.mine.width);
   const evOwned = ev.owned >= 1 || out.mine.elevator ? 1 : 0;
   out.player.elevator = { owned: evOwned, chest: evOwned && ev.chest === 1 ? 1 : 0 };   // the chest needs the kit
-  for (const k of [...new Set([...ALL_LINES, ...Object.keys(out.player.upgrades)])]) { const v = out.player.upgrades[k]; out.player.upgrades[k] = Number.isFinite(v) ? Math.min(maxLevelOf(k), Math.max(0, Math.floor(v))) : 0; }   // every known line has a level (a line added later starts at 0); never past the line's maximum
+  for (const k of [...new Set([...ALL_LINES, ...WORKSHOP_ORDER, ...Object.keys(out.player.upgrades)])]) { const v = out.player.upgrades[k]; out.player.upgrades[k] = Number.isFinite(v) ? Math.min(maxLevelOf(k), Math.max(0, Math.floor(v))) : 0; }   // every known line has a level (a line added later starts at 0); never past the line's maximum
   out.player.owned = [...new Set(Array.isArray(out.player.owned) ? out.player.owned : [])].filter((id) => BUYABLE_TOOLS.includes(id));   // only real buyable tool ids
   const gd = out.player.gadgets && typeof out.player.gadgets === 'object' ? out.player.gadgets : {};   // only known gadgets, true / false
   out.player.gadgets = Object.fromEntries(GADGETS.map((g) => [g, gd[g] === true]));

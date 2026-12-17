@@ -3,7 +3,7 @@ import { h } from '../../shared/dom.js';
 import { t } from '../../shared/i18n.js';
 import { MATERIALS } from '../data/materials.js';
 import { TOOLS, BOUNCE_LIMIT } from '../data/tools.js';
-import { hitStrength, powerLevel, treeH } from '../model/dig.js';
+import { hitStrength, powerLevel, tipLevel, treeH } from '../model/dig.js';
 import { isSeen } from '../model/fog.js';
 import { unitPrice } from '../../shop/model/economy.js';
 
@@ -25,7 +25,7 @@ export function describeCell(state, mine, wx, wy) {
   if (!mat || !mat.cls) return null;
   const sel = state.player.hotbar[state.player.sel];
   const tool = TOOLS[sel] && !TOOLS[sel].treesOnly ? TOOLS[sel] : TOOLS.pickaxe;   // axe / building items: judge by the pickaxe
-  const s = hitStrength(tool, m, (cy - mine.surface[cx]) / 4, powerLevel(state, tool), mine.genVersion);
+  const s = hitStrength(tool, m, (cy - mine.surface[cx]) / 4, powerLevel(state, tool), mine.genVersion, tipLevel(state, tool));
   let price = 0;
   if (mat.price > 0) { try { price = unitPrice(state, m) || mat.price; } catch (e) { price = mat.price; } }
   return { kind: 'mat', name: 'mat.' + mat.id, color: mat.color, rarity: mat.rarity, price, hard: s < BOUNCE_LIMIT, unbreakable: !isFinite(mat.hardness) || !!(mine.prot && mine.prot[i]), tool: tool.name, hazard: !!mat.hazard, cls: mat.cls };

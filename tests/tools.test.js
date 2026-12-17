@@ -212,11 +212,11 @@ test('tool lines: shown only with the tool, tier-3 costs (5 levels = 12 x base),
 });
 
 test('save v9: v8 saves migrate (owned = [], four tool lines at 0); junk is sanitised', () => {
-  assert.equal(SAVE_VERSION, 21);
+  assert.equal(SAVE_VERSION, 22);
   const g = newGame(7); g.v = 8; delete g.player.owned; for (const k of Object.keys(TOOL_LINES)) delete g.player.upgrades[k];
   g.money = 123; g.player.upgrades.pickPower = 4;
   const out = migrate({ v: 8, state: JSON.parse(JSON.stringify(g)) });
-  assert.equal(out.v, 21); assert.equal(out.money, 123); assert.deepEqual(out.player.owned, []);
+  assert.equal(out.v, 22); assert.equal(out.money, 123); assert.deepEqual(out.player.owned, []);
   for (const k of Object.keys(TOOL_LINES)) assert.equal(out.player.upgrades[k], 0);
   assert.equal(out.player.upgrades.pickPower, 4);
   const bad = newGame(8); bad.player.owned = ['drill', 'drill', 'chainsaw', 7]; bad.player.upgrades.drillBlade = 99; bad.player.upgrades.hammerTank = -3; bad.player.hotbar[8] = 'jackhammer';

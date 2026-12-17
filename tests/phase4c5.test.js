@@ -214,10 +214,10 @@ test('scanner marks the unopened chest within range, first; none after opening; 
 
 // ---- save v16
 test('save v16: migration from v15 adds map.ancientMaps and mine.chamber without touching anything else; sanitizers', () => {
-  assert.equal(SAVE_VERSION, 21); assert.equal(migrations.length, 20);
+  assert.equal(SAVE_VERSION, 22); assert.equal(migrations.length, 21);
   const old = clone(newGame(5)); delete old.map.ancientMaps; delete old.mine.chamber; old.v = 15; old.money = 77;
   const out = migrate({ v: 15, state: old });
-  assert.equal(out.v, 21); assert.equal(out.map.ancientMaps, 0); assert.equal(out.mine.chamber, null); assert.equal(out.money, 77);
+  assert.equal(out.v, 22); assert.equal(out.map.ancientMaps, 0); assert.equal(out.mine.chamber, null); assert.equal(out.money, 77);
   assert.equal(migrate({ v: 1, state: { seed: 3 } }).mine.chamber, null);
   const bad = clone(newGame(5)); bad.map.ancientMaps = 99; bad.mine.chamber = { x: 'a', y: 1 };
   const c = migrate({ v: 16, state: bad }); assert.equal(c.map.ancientMaps, CHAMBER.MAX_HELD); assert.equal(c.mine.chamber, null);

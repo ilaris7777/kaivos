@@ -10,6 +10,7 @@ import { neededMinerals, sourceOf } from '../js/map/data/neededMinerals.js';
 import { BIOMES_V2 } from '../js/map/data/mapv2.js';
 import { within, key } from '../js/map/model/hex.js';
 import { fairness, hexMetrics, neededReal, reachList, encodeHex, recipeSummary, world, stat } from '../tools/mapv2-fair.mjs';
+import { claimWorkshop } from '../js/map/model/workshop.js';
 import { newGame } from '../js/shared/state.js';
 import { migrate } from '../js/shared/migrate.js';
 import { metaFromState } from '../js/shared/slots.js';
@@ -182,7 +183,9 @@ test('claim / travel / wanderer / quality / level flows run on a code-3 world', 
   }
   const st2 = newGame(55, { mapVersion: 3 }); st2.player.steps = 500;
   const wk = firstOf(st2, (d) => d && d.type === 'workshop'); const route = path(st2, { q: 0, r: 0 }, wk); let evs = []; for (const h of route) evs = evs.concat(stepTo(st2, h) || []);
-  assert.ok(!evs.some((e) => e.type === 'workshop' || e.type === 'mineralCache'));
+  assert.ok(!evs.some((e) => e.type === 'mineralCache'));            // the mineral cache is still reserved ("Tulossa")
+  assert.ok(evs.some((e) => e.type === 'workshop' && e.q === wk.q && e.r === wk.r));   // chunk 10: the workshop is live, stepping on it is an event and it can be claimed
+  const cw = claimWorkshop(st2, wk.q, wk.r); assert.equal(cw.ok, true); assert.equal(cw.line, 'diamondTip'); assert.equal(claimWorkshop(st2, wk.q, wk.r).reason, 'claimed');
 });
 
 test('the quality of a deposit follows the recipe shift and the lifts (Harvinainen near the start, in the jittered windows)', () => {

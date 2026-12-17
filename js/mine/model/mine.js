@@ -13,7 +13,8 @@ import { placeCharge, placeAtFeet, throwCharge, previewThrow, previewCharge, tic
 import { fireHook, previewHook, tickHookFx } from './hook.js';
 import { tryScan, tickScan } from './scanner.js';
 import { mineLines } from './runtime6.js';
-import { glintCells, GLINT } from './glint.js';
+import { glintCellsR, glintRanges, GLINT } from './glint.js';
+import { glintRadiusM, beamLen } from '../../shop/data/upgrades.js';
 import { attachMine } from './lahde.js';
 import { exposureTick } from './climate.js';
 import { b64enc, b64dec } from './b64.js';
@@ -261,20 +262,23 @@ export function updateMine(mine, state, input, dt, view) {
     else if (!r.ok && r.reason === 'cooldown') bus.emit('toast', { key: 'mine.scanCooldown', vars: { n: Math.ceil(r.left) } });
   }
   tickScan(mine, dt);
-  fogTick(mine);
+  fogTick(mine, beamLen(state));
   tickGlint(mine, state);
   tickCharges(mine, state);
   mine.lastUse = !!input.use;
   sandStep(mine);
 }
 
-/** Kimallus (6b): the glinting cells near the player, refreshed every GLINT.every ticks; mine.glint = flat [x, y, mat, ...] for the renderer (js/mine/art/glint.js). Mines without the line keep none. */
-function tickGlint(mine, state) {
-  const rt = mineLines(mine, state);
-  if (!rt.glint.length) { if (mine.glint) mine.glint = null; return; }
+/** Kimallus (6b deposit mechanic + the chunk-10 workshop line): the glinting cells near the player, refreshed every GLINT.every ticks; mine.glint = flat [x, y, mat, ...] for the renderer
+ *  (js/mine/art/glint.js). Both sources share one list (a mineral both cover uses the longer range). Without either source the mine keeps none. Never touches the fog. */
+export function tickGlint(mine, state) {
+  const rt = mineLines(mine, state), rareM = glintRadiusM(state);
+  if (!rt.glint.length && !(rareM > 0)) { if (mine.glint) mine.glint = null; return; }
   mine.glintN = (mine.glintN || 0) + 1;
   if (mine.glint && mine.glintN < GLINT.every) return;
-  mine.glintN = 0; mine.glint = glintCells(mine, rt.glint, mine.player.x, mine.player.y - 5);
+  const key = rt.glint.join(',') + '|' + rareM;   // the range table changes only with the deposit lines or the workshop level
+  if (mine.glintKey !== key) { mine.glintKey = key; mine.glintR = glintRanges(rt.glint, rareM); }
+  mine.glintN = 0; mine.glint = glintCellsR(mine, mine.glintR, mine.player.x, mine.player.y - 5);
 }
 
 export { nearElevator, callElevator };

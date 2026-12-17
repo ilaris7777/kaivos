@@ -82,3 +82,10 @@ export const FELLS_SITE_RADIUS = 2;            // free home hexes within this ma
 export const FELLS_MOUNTAIN_R = 2;             // a region hex lies within this many hexes of a mountain hex
 export const FELLS_NOISE = { scale: 5, thr: 0.4 };   // value-noise threshold on the hexes near mountains: higher = fewer fells hexes
 export const CHANCE9 = { fellsDeposit: 0.07 };
+
+// ---- phase 5, chunk 10: Mestaripaja (master workshop), map code 1. A layer on top of hexAtFells (hexAtWorkshop): only a passable hex with NO find after every earlier layer can hold one,
+// with its own hash salt, so no earlier terrain, tint or find ever changes. One is guaranteed at distance 12-16 on a reachable free hex. (Map codes 2 / 3 roll their own, frozen.)
+export const WORKSHOP_MIN_D = 12;              // random workshops from this distance
+export const WORKSHOP_GUARANTEE = [12, 16];    // the guaranteed one
+export const WORKSHOP_REACH_D = 18;            // its reachability search (a walk that stays within 18 of home)
+export const CHANCE10 = { workshop: 0.005 };   // per free hex (plan: 0.5 %)

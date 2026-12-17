@@ -257,10 +257,10 @@ test('Shift + a press places once (edge, not repeated while held); a right-stick
 });
 
 test('save v10: migration from v9 (stick count, upgrade keys), live charges saved with their fuse, junk repaired', () => {
-  assert.equal(SAVE_VERSION, 21);
+  assert.equal(SAVE_VERSION, 22);
   const old = newGame(3); old.v = 9; delete old.player.upgrades.blastRadius; delete old.player.upgrades.blastYield; delete old.storage.items.dynamite; old.player.owned = ['drill']; old.money = 77;
   const out = migrate({ v: 9, state: JSON.parse(JSON.stringify(old)) });
-  assert.equal(out.v, 21); assert.equal(out.money, 77); assert.equal(out.storage.items.dynamite, 0); assert.equal(out.player.upgrades.blastRadius, 0); assert.equal(out.player.upgrades.blastYield, 0); assert.deepEqual(out.player.owned, ['drill']);
+  assert.equal(out.v, 22); assert.equal(out.money, 77); assert.equal(out.storage.items.dynamite, 0); assert.equal(out.player.upgrades.blastRadius, 0); assert.equal(out.player.upgrades.blastYield, 0); assert.deepEqual(out.player.owned, ['drill']);
   const bad = newGame(3); bad.player.owned = ['dynamite', 'laser']; bad.storage.items.dynamite = -4.5; bad.player.upgrades.blastRadius = 99; bad.player.hotbar[7] = 'dynamite';
   const fixed = migrate({ v: 10, state: JSON.parse(JSON.stringify(bad)) });
   assert.deepEqual(fixed.player.owned, ['dynamite']); assert.equal(fixed.storage.items.dynamite, 0); assert.equal(fixed.player.upgrades.blastRadius, 15);   // the line now runs to 15 (50-level ladder)

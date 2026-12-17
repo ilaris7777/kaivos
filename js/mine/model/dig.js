@@ -8,7 +8,7 @@ import { tuning } from '../../shared/dev/tuning.js';
 import { touch } from './sand.js';
 import { fogDug } from './fog.js';
 import { addItem } from './backpack.js';
-import { effLevel, toolValue } from '../../shop/data/upgrades.js';
+import { effLevel, toolValue, WORKSHOP_LINES } from '../../shop/data/upgrades.js';
 import { assistTarget, setHitStrength } from './aimassist.js';
 import { HEAT, CLIMATE } from '../data/heat.js';
 import { effHardness } from '../data/depth.js';
@@ -43,15 +43,19 @@ export function rollRockDrops(mine, rt, i, x, y, m, buf) {
 
 /** Hit strength s = power * classMult * (1 + per * level of the tool's OWN power line) / effHardness (hardness grows below 40 m for non-soil).
  *  The 4th argument is the level of THAT line, `powerLevel(state, tool)`: pickPower for the pickaxe, drillBlade for the drill, none for the rest. */
-export function hitStrength(tool, matId, depthM, pickPower = 0, gv = 0) {
+//  The 6th argument is the Timanttikärki level (Mestaripaja, chunk 10, `tipLevel(state, tool)`): x(1 + 0.10 lvl) for the pickaxe and the jackhammer against gem and ore cells only.
+export function hitStrength(tool, matId, depthM, pickPower = 0, gv = 0, tip = 0) {
   const m = MATERIALS[matId];
   if (!m || !m.cls) return 0;
   const mult = tool.mult[m.cls] || 0;
   if (!mult || !isFinite(m.hardness)) return 0;
   const eff = effHardness(m.hardness, m.cls, depthM, gv);
   const bonus = tool.powerLine ? 1 + (tool.per ?? 0.08) * effLevel(pickPower) : 1;
-  return tool.power * (tool.kind === 'hold' ? tuning.holdPowerMul : 1) * mult * bonus / eff;
+  const D = WORKSHOP_LINES.diamondTip, tm = tip > 0 && D.tools.includes(tool.id) && D.cls.includes(m.cls) ? 1 + D.per * tip : 1;
+  return tool.power * (tool.kind === 'hold' ? tuning.holdPowerMul : 1) * mult * bonus * tm / eff;
 }
+/** Timanttikärki level that applies to hits by `tool` (0 for tools it does not fit). */
+export const tipLevel = (state, tool) => (tool && WORKSHOP_LINES.diamondTip.tools.includes(tool.id) && state.player.upgrades.diamondTip) || 0;
 /** Density removed from a cell by a hit of strength s at ellipse falloff f (1 centre .. 0.4 edge). */
 export function removedDensity(s, falloff) { return Math.min(Math.max(s, 0), 1.6) * 120 * falloff; }
 /** Backpack amount for removed density units. */
@@ -59,7 +63,7 @@ export function yieldAmount(removed, matId, boosts) {
   const b = boosts && boosts[matId];
   return removed / 255 * MATERIALS[matId].yield * (1 + ((b && b.yield) || 0));
 }
-setHitStrength(hitStrength, (tool, state) => reachOf(tool, state));
+setHitStrength(hitStrength, (tool, state) => reachOf(tool, state), (state, tool) => tipLevel(state, tool));
 /** Level of the upgrade line that boosts `tool`'s hit strength (0 when it has none). */
 export const powerLevel = (state, tool) => (tool.powerLine && state.player.upgrades[tool.powerLine]) || 0;
 const lvlOf = (state, line) => (line && state.player.upgrades[line]) || 0;
@@ -203,7 +207,7 @@ function toastTooHard(x, y, hold) {
  */
 export function forHitCells(mine, state, tool, tx, ty, dx, dy, fn) {
   const { w, h, mat, surface } = mine;
-  const pp = powerLevel(state, tool);
+  const pp = powerLevel(state, tool), tip = tipLevel(state, tool);
   const cxm = tx + 0.5, cym = ty + 0.5;
   const hold = tool.kind === 'hold', blade = bladeMul(mine, state, tool);
   const { rx, ry } = toolShape(tool, state), R = Math.ceil(Math.max(rx, ry)) + 1;
@@ -215,7 +219,7 @@ export function forHitCells(mine, state, tool, tx, ty, dx, dy, fn) {
       const qu = (u / rx) * (u / rx), qv = (v / ry) * (v / ry);
       const q = hold ? qu * qu + qv * qv : qu + qv;      // hold tools cut a squarer bore (superellipse): the tunnel ends are cleared as well as the middle
       if (q > 1) continue;
-      fn(i, x, y, m, hitStrength(tool, m, (y - surface[x]) / 4, pp, mine.genVersion) * blade, q, qu);
+      fn(i, x, y, m, hitStrength(tool, m, (y - surface[x]) / 4, pp, mine.genVersion, tip) * blade, q, qu);
     }
   }
 }
@@ -237,7 +241,7 @@ export function aimPreview(mine, state, toolId, aim) {
   }
   const centre = target.y * mine.w + target.x;
   const pp = powerLevel(state, tool);
-  const bounce = hitStrength(tool, mine.mat[centre], (target.y - mine.surface[target.x]) / 4, pp, mine.genVersion) * bladeMul(mine, state, tool) < BOUNCE_LIMIT;
+  const bounce = hitStrength(tool, mine.mat[centre], (target.y - mine.surface[target.x]) / 4, pp, mine.genVersion, tipLevel(state, tool)) * bladeMul(mine, state, tool) < BOUNCE_LIMIT;
   const cells = [];
   forHitCells(mine, state, tool, target.x, target.y, target.dx, target.dy, (i, x, y, m, s) => cells.push({ i, hard: bounce || s < BOUNCE_LIMIT }));
   return { cells, bounce, tree: -1, cx: target.x, cy: target.y, assist: !!target.assist };
@@ -274,7 +278,7 @@ export function hitCell(mine, state, tool, tx, ty, dx, dy) {
   const pp = powerLevel(state, tool);
   const cxm = tx + 0.5, cym = ty + 0.5;
   const centre = ty * w + tx;
-  const s0 = hitStrength(tool, mat[centre], (ty - surface[tx]) / 4, pp, mine.genVersion) * bladeMul(mine, state, tool);
+  const s0 = hitStrength(tool, mat[centre], (ty - surface[tx]) / 4, pp, mine.genVersion, tipLevel(state, tool)) * bladeMul(mine, state, tool);
   if (s0 < BOUNCE_LIMIT) { toastTooHard(cxm, cym, tool.kind === 'hold'); return 'bounce'; }
   removedBuf.fill(0); lodeHit.i.length = 0; lodeHit.m.length = 0;
   const rt = mineLines(mine, state), drops = !!(rt.malmisade || rt.alkemia);

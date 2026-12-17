@@ -3,7 +3,7 @@ import { t } from '../../shared/i18n.js';
 import { MATERIALS, MAT_INDEX, RARITY_COLOR } from '../../mine/data/materials.js';
 import { TOOLS } from '../../mine/data/tools.js';
 import { gearKeys } from '../../mine/data/heat.js';
-import { LINES, TOOL_LINES, MAX_LEVEL, MILESTONES, maxLevelOf, tierOf, effectOf, toolEffectOf } from '../data/upgrades.js';
+import { LINES, TOOL_LINES, WORKSHOP_LINES, WORKSHOP_ORDER, MAX_LEVEL, MILESTONES, maxLevelOf, tierOf, effectOf, toolEffectOf, workshopEffectOf, lineDef } from '../data/upgrades.js';
 import { PERKS, PERK_LEVELS, perkTier, perkTiers } from '../data/perks.js';
 import { announcePerks } from '../model/perkToast.js';
 import { originOf } from '../data/substitutes.js';
@@ -205,7 +205,7 @@ export function openShop(root, ctx) {
   function levelBar(line, level, maxL) {
     const wrap = el('div', 'up-barwrap');
     const bar = el('div', 'shp-bar up-bar'); const fill = el('i'); fill.style.width = (level / maxL * 100) + '%'; bar.appendChild(fill);
-    bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(maxL)); bar.setAttribute('aria-valuenow', String(level)); bar.setAttribute('aria-label', t((TOOL_LINES[line] || LINES[line]).name));
+    bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(maxL)); bar.setAttribute('aria-valuenow', String(level)); bar.setAttribute('aria-label', t(lineDef(line).name));
     const marks = el('div', 'up-marks');
     for (let m = 10; m <= maxL; m += 10) {
       const x = m / maxL * 100;
@@ -255,11 +255,34 @@ export function openShop(root, ctx) {
     const dec = line === 'hookLen' || (e1 && Math.round(e0.value) === Math.round(e1.value));
     return (e) => (dec ? (line === 'hookLen' ? e.value * 0.08 : e.value) : Math.round(e.value)).toLocaleString('fi-FI', { minimumFractionDigits: dec ? 1 : 0, maximumFractionDigits: dec ? 1 : 0 });
   };
+  /** The Mestaripaja shelf (chunk 10): a heading, how the lines open, then one row per line - open lines are ordinary upgrade rows, the locked ones say which workshop opens them. */
+  function workshopShelf(body) {
+    const open = E.workshopLinesOpen(state), n = (state.map.workshops || []).length;
+    const head = el('h3', 'shp-grp ws-grp', '⚒ ' + t('shop.ws.title')); head.dataset.shelf = 'workshop'; body.appendChild(head);
+    body.appendChild(el('p', 'shp-p shp-sub', t('shop.ws.intro', { n, max: WORKSHOP_ORDER.length })));
+    WORKSHOP_ORDER.forEach((line, i) => {
+      if (open.includes(line)) { upgradeRow(body, line); return; }
+      const row = el('div', 'shp-row up-line ws-locked'); row.dataset.line = line;
+      const info = el('div', 'shp-grow');
+      info.appendChild(el('div', 'up-name', '🔒 ' + t(lineDef(line).name)));
+      info.appendChild(el('div', 'shp-sub', t('up.desc.' + line)));
+      info.appendChild(el('div', 'shp-sub shp-bad', t('shop.ws.lockedN', { n: i + 1 })));
+      row.appendChild(info);
+      body.appendChild(row);
+    });
+  }
   function renderUpgrades(body) {
     let group = '';
     for (const line of E.visibleLines(state)) {
-      const tl = TOOL_LINES[line], maxL = maxLevelOf(line);
+      const tl = TOOL_LINES[line];
       if (tl && tl.tool !== group) { group = tl.tool; body.appendChild(el('h3', 'shp-grp', t('shop.up.group', { tool: t('tool.' + tl.tool) }))); }
+      upgradeRow(body, line);
+    }
+    workshopShelf(body);
+  }
+  function upgradeRow(body, line) {
+    {
+      const tl = TOOL_LINES[line], ws = WORKSHOP_LINES[line], maxL = maxLevelOf(line);
       const level = state.player.upgrades[line] || 0;
       const R = lineRow(state, line, choice), cost = R.cost, plan = R.plan, check = R.check || {};
       const accent = cost && cost.slots.length ? RARITY_COLOR[MATERIALS[cost.slots[0].primary].rarity] || '#7fe08a' : '#7fe08a';
@@ -267,11 +290,12 @@ export function openShop(root, ctx) {
       row.style.flexDirection = 'column'; row.style.alignItems = 'stretch'; row.style.setProperty('--accent', accent);
       const head = el('div', 'up-head');
       const info = el('div', 'shp-grow');
-      const nameLine = el('div', 'up-name', t((tl || LINES[line]).name));
+      const nameLine = el('div', 'up-name', t(lineDef(line).name));
       const pb = perkBadge(line, level); if (pb) nameLine.appendChild(pb);
       info.appendChild(nameLine);
       const lvlTxt = t('shop.up.level', { n: level, max: maxL });
-      info.appendChild(el('div', 'shp-sub up-lvl', cost ? (tl ? '' : t('shop.up.tier', { n: tierOf(level) + 1 }) + ' · ') + lvlTxt : lvlTxt + ' · ' + t('shop.up.max')));
+      info.appendChild(el('div', 'shp-sub up-lvl', cost ? (tl || ws ? '' : t('shop.up.tier', { n: tierOf(level) + 1 }) + ' · ') + lvlTxt : lvlTxt + ' · ' + t('shop.up.max')));
+      if (ws) info.appendChild(el('div', 'shp-sub', t('up.desc.' + line)));
       head.appendChild(info);
       const locked = check.reason === 'locked';
       if (cost) {
@@ -281,17 +305,17 @@ export function openShop(root, ctx) {
           const after = state.player.upgrades[line] || 0;
           if (res.ok && PERKS[line] && perkTier(line, after) > perkTier(line, before)) announcePerks(state, (key, vars) => bus.emit('toast', { key, vars }));   // once per tier, remembered in uiMemory (perkToast.js)
           if (res.ok && ev && ev.shiftKey) { bus.emit('sfx', { id: 'upgrade' }); msg = t('shop.up.boughtN', { n: res.bought }) + stopWhy(res) + '.'; render(); }
-          else act(res, 'shop.up.bought', { money: 'shop.up.noMoney', mats: 'shop.up.noMats', locked: 'shop.up.locked', pick: 'shop.up.noMats', notOwned: 'shop.up.notOwned' });
+          else act(res, 'shop.up.bought', { money: 'shop.up.noMoney', mats: 'shop.up.noMats', locked: 'shop.up.locked', pick: 'shop.up.noMats', notOwned: 'shop.up.notOwned', workshop: 'shop.ws.locked' });
         }, { disabled: !check.ok, key: 'up:' + line });
         b.title = t('shop.up.buyHint');
         head.appendChild(b);
       }
       row.appendChild(head);
       row.appendChild(levelBar(line, level, maxL));
-      if (!cost) { body.appendChild(row); continue; }       // a maxed line collapses to its head and bar
+      if (!cost) { body.appendChild(row); return; }       // a maxed line collapses to its head and bar
       const hint = nextHint(line, level);
       if (hint) row.appendChild(el('div', 'shp-sub up-next', hint));
-      const eff = tl ? toolEffectOf : effectOf;
+      const eff = ws ? workshopEffectOf : tl ? toolEffectOf : effectOf;
       const e0 = eff(line, level), e1 = eff(line, level + 1), num = effNum(e0, e1, line);
       const d1 = (v) => String(Math.round(v * 10) / 10).replace('.', ',');
       const vars = line === 'scanRange' ? { a: d1(e0.value), b: d1(e1.value), c: d1(e0.cooldown), d: d1(e1.cooldown) } : line === 'elevSpeed' ? { a: d1(e0.value), b: d1(e1.value) } : { a: num(e0), b: num(e1) };

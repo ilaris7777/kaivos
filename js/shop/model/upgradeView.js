@@ -1,6 +1,6 @@
 // View model of the upgrades tab (DOM-free, so it can be tested): what each line row shows - the key slot chips with the one that will be taken, the player's pick,
 // the perk badge data and the next mark on the bar. The shop (ui/shopView.js) only draws it.
-import { LINES, TOOL_LINES, MILESTONES, maxLevelOf } from '../data/upgrades.js';
+import { LINES, TOOL_LINES, MILESTONES, maxLevelOf, lineDef } from '../data/upgrades.js';
 import { PERKS, PERK_LEVELS, perkTier, perkTiers } from '../data/perks.js';
 import { MATERIALS } from '../../mine/data/materials.js';
 import * as E from './economy.js';
@@ -28,7 +28,7 @@ export function nextMark(line, level) {
 /** Everything one line row shows. choice = { line: [mineral id per slot] } (the player's picks, UI state). */
 export function lineRow(state, line, choice = {}) {
   const level = state.player.upgrades[line] || 0, max = maxLevelOf(line), cost = E.upgradeCost(line, level);
-  const row = { line, level, max, maxed: !cost, cost, perk: perkInfo(line, level), mark: nextMark(line, level), tool: TOOL_LINES[line] ? TOOL_LINES[line].tool : null, name: (TOOL_LINES[line] || LINES[line]).name };
+  const row = { line, level, max, maxed: !cost, cost, perk: perkInfo(line, level), mark: nextMark(line, level), tool: TOOL_LINES[line] ? TOOL_LINES[line].tool : null, name: lineDef(line).name };
   if (!cost) return row;
   const plan = E.planPicks(state, cost, wantedOf(cost, choice[line] || []), true);
   row.plan = plan;

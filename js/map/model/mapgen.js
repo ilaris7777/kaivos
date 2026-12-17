@@ -4,7 +4,7 @@ import { MAT_INDEX } from '../../mine/data/materials.js';
 import { TERRAIN } from '../data/terrain.js';
 import { RINGS, CHANCE, RELIC_MIN_D, TOWER_RADIUS, DEPOSIT_MATS, DEPOSIT_MATS_NEW, P_NEW, DRILL_MIN_D, DRILL_GUARANTEE_D,
   BIOME_MIN_D, BIOME_SITE_RANGE, BIOME_SITE_RADIUS, BIOME_REACH_D, CHANCE2, DEPOSIT_MATS_BIOME, DEPOSIT_MATS_ANY,
-  VOLCANIC_MIN_D, VOLCANIC_REACH_D, VOLCANIC_SITE_RADIUS, VOLCANIC_NOISE, CHANCE4, SPECIAL_MIN_D, SPECIAL_GEODE_GUARANTEE, SPECIAL_PIPE_NEAR, CHANCE5, ANCIENT_MIN_D, CHANCE6, ABANDONED_MIN_D, ABANDONED_GUARANTEE, CHANCE7, CACHE_MIN_D, CACHE_GUARANTEE, CACHE_COLD_NEAR, CACHE_VOLCANIC_NEAR, CHANCE8, FELLS_MIN_D, FELLS_REACH_D, FELLS_SITE_RADIUS, FELLS_MOUNTAIN_R, FELLS_NOISE, CHANCE9 } from '../data/discoveries.js';
+  VOLCANIC_MIN_D, VOLCANIC_REACH_D, VOLCANIC_SITE_RADIUS, VOLCANIC_NOISE, CHANCE4, SPECIAL_MIN_D, SPECIAL_GEODE_GUARANTEE, SPECIAL_PIPE_NEAR, CHANCE5, ANCIENT_MIN_D, CHANCE6, ABANDONED_MIN_D, ABANDONED_GUARANTEE, CHANCE7, CACHE_MIN_D, CACHE_GUARANTEE, CACHE_COLD_NEAR, CACHE_VOLCANIC_NEAR, CHANCE8, FELLS_MIN_D, FELLS_REACH_D, FELLS_SITE_RADIUS, FELLS_MOUNTAIN_R, FELLS_NOISE, CHANCE9, WORKSHOP_MIN_D, WORKSHOP_GUARANTEE, WORKSHOP_REACH_D, CHANCE10 } from '../data/discoveries.js';
 import { RELICS } from '../data/relics.js';
 import { distance, ring, line, key, neighbors, within } from './hex.js';
 const PHASE2_BIOMES = ['bog', 'karst', 'desert'];       // the biomes of the phase-2 overlay (the volcanic one is a separate layer on top, see volcanicSite)
@@ -394,4 +394,27 @@ export function hexAtFells(seed, q, r) {
     }
   }
   return { ...h, biome };
+}
+
+// ---------- phase 5, chunk 10: Mestaripaja ({type:'workshop'}). The game's hex of map code 1 = hexAtFells plus this layer. A workshop only lands on a passable hex where hexAtFells has
+// NO find (so every frozen layer and fixture below stays exactly as it was), with its own hash salt; one is guaranteed at distance WORKSHOP_GUARANTEE on a reachable free hex. ----------
+const workshopCache = new Map();
+/** The guaranteed workshop of a seed ({q, r} or null): distance 12-16, reachable from home within WORKSHOP_REACH_D, a passable hex with no find in hexAtFells. */
+export function workshopSite(seed) {
+  if (workshopCache.has(seed)) return workshopCache.get(seed);
+  const rng = WORKSHOP_GUARANTEE;
+  const cand = reachable(seed, WORKSHOP_REACH_D).filter((h) => { const d = dist0(h.q, h.r); return d >= rng[0] && d <= rng[1] && isFree(hexAtFells(seed, h.q, h.r)); }).sort(byOrder);
+  const c = cand.length ? cand[hash32(seed, 1500, 101) % cand.length] : null;
+  if (workshopCache.size > 8) workshopCache.clear();
+  const out = c ? { q: c.q, r: c.r } : null;
+  workshopCache.set(seed, out);
+  return out;
+}
+/** The game's hex (map code 1): hexAtFells plus the workshop. */
+export function hexAtWorkshop(seed, q, r) {
+  const h = hexAtFells(seed, q, r);
+  if (h.disc || !h.passable || dist0(q, r) < WORKSHOP_MIN_D) return h;
+  const s = workshopSite(seed);
+  if ((s && s.q === q && s.r === r) || hash32(seed, q * 53 + 89, r * 59 + 23) / 4294967296 < CHANCE10.workshop) return { ...h, disc: { type: 'workshop' } };
+  return h;
 }

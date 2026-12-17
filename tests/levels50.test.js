@@ -21,7 +21,7 @@ import SNAPSHOT from './fixtures/substitutes50.js';
 const nm = (id) => MATERIALS[id].id;
 const MAIN = Object.keys(LINES);
 const table = E.upgradeTable();
-const start = (line) => (LINES[line] ? 15 : TOOL_LINES[line].fresh ? 0 : 5);
+const start = (line) => (LINES[line] ? 15 : !TOOL_LINES[line] ? Infinity : TOOL_LINES[line].fresh ? 0 : 5);   // Infinity: the Mestaripaja lines (chunk 10) have no key slots
 const idOf = (n) => MAT_INDEX[n];
 
 // ---------------------------------------------------------------- U1: effect curve, maxima, money
@@ -292,7 +292,7 @@ test('elevator line: 5 m/s at level 0, 10 m/s at level 10 (20 .. 40 cells/s); th
 test('save: a v20 fixture (pickPower 15, capacity 15, hookLen 5, no scanRange) loads with the same levels, scanRange 0, perks I on the lines >= 10 and the next costs of 16 / 6 / 1', () => {
   const old = newGame(11); old.player.upgrades = { pickPower: 15, pickSpeed: 12, shovelSpeed: 9, capacity: 15, drillBlade: 5, drillCool: 3, hammerTank: 0, hammerWidth: 0, blastRadius: 0, blastYield: 0, hookLen: 5 };
   const out = migrate({ v: 20, state: JSON.parse(JSON.stringify(old)) });
-  assert.deepEqual(out.player.upgrades, { ...old.player.upgrades, scanRange: 0, elevSpeed: 0 });
+  assert.deepEqual(out.player.upgrades, { ...old.player.upgrades, scanRange: 0, elevSpeed: 0, diamondTip: 0, glint: 0, beam: 0 });   // + the Mestaripaja lines (chunk 10)
   for (const [l, tier] of [['pickPower', 1], ['pickSpeed', 1], ['capacity', 1], ['shovelSpeed', 0], ['hookLen', 0], ['drillBlade', 0]]) assert.equal(perkTier(l, out.player.upgrades[l]), tier, l);
   assert.equal(E.upgradeCost('pickPower', 15).slots.length, 1); assert.equal(E.upgradeCost('pickPower', 15).money, 4500);
   assert.equal(E.upgradeCost('hookLen', 5).slots.length, 1); assert.equal(E.upgradeCost('drillBlade', 5).money, 2600); assert.equal(E.upgradeCost('scanRange', 0).money, 400);
